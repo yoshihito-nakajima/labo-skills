@@ -27,6 +27,7 @@ fix the cause.
 |---|---|
 | `NO-WELL-DEFINED` (error) | A recursive or quotient/choice definition needs `well_defined: [claim]`. |
 | `PROVES-NON-CLAIM` (error) | An A3 `proves` something that is not an A2 claim (or an A1/A5 it supports). |
+| `PROOF-SELF-PREMISE` (warning) | An A3 lists its own target in `requires` or cites it in a proof step. Replace it with the prior facts that justify the step. With `--route`, this check covers the placed proofs. New math review dispatch is blocked for a selected proof or a selected statement's owning proof with this issue. |
 | `CITE-NOT-REQUIRED` (error) | A proof step cites `[by: x]` but `x` is not in `requires`. |
 | `UNUSED-REQUIRES` (warning) | `requires` lists a card no step cites. Cite it or drop it. |
 | `SHAPE` (error) | The proof lacks what its variant needs (both directions, base and step, existence and uniqueness, two inclusions). |

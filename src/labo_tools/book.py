@@ -29,7 +29,7 @@ import yaml
 
 from .locking import exclusive_lock
 from .book_borrows import BorrowSnapshots, declarations, pin_issues
-from .book_equations import Equations, INLINE_TEX, LABEL, fields, reference_directory_tex, tex_cards
+from .book_equations import Equations, INLINE_TEX, LABEL, MATH, fields, reference_directory_tex, tex_cards
 
 
 class BookError(ValueError):
@@ -599,6 +599,9 @@ def check(book: Book, route: str | None = None) -> dict:
     for level, code, cid, msg in book.problems:
         add(level, code, cid, msg)
     cards = book.cards
+    route_data = book.load_route(route) if route else None
+    sequence = book.sequence(route_data) if route_data is not None else []
+    placed = {item["id"] for item in sequence}
     for card in cards.values():
         cid, m, t = card.id, card.meta, card.template
         if not ID_RE.match(cid):
@@ -663,7 +666,7 @@ def check(book: Book, route: str | None = None) -> dict:
                 add("error", "UNKNOWN-REF", cid, f"anchor on unknown card {fp_id}")
             elif cards[fp_id].fingerprint() != fp:
                 add("warning", "STALE", cid, f"{fp_id} changed after this card was read (anchored {fp})")
-        _kind_checks(book, card, add)
+        _kind_checks(book, card, add, check_proof_premise=route_data is None or cid in placed)
 
     owners: dict = {}
     for c in cards.values():
@@ -689,12 +692,11 @@ def check(book: Book, route: str | None = None) -> dict:
     cyc = _cycle({cid: [r for r in book.node_requires(cid) if r in cards] for cid in book.nodes()})
     if cyc:
         add("error", "CYCLE", cyc[0], "hard prerequisites form a cycle: " + " -> ".join(cyc))
-    if route:
-        data = book.load_route(route)
-        _route_checks(book, data, book.sequence(data), add)
+    if route_data is not None:
+        _route_checks(book, route_data, sequence, add)
         try:
-            if data.get("typed_navigation"):
-                visible = [book.cards[e["id"]] for e in book.sequence(data) if e["id"] in book.cards]
+            if route_data.get("typed_navigation"):
+                visible = [book.cards[e["id"]] for e in sequence if e["id"] in book.cards]
                 Equations(visible, strict=True)
         except ValueError as exc:
             if not isinstance(exc, BookError):
@@ -702,19 +704,32 @@ def check(book: Book, route: str | None = None) -> dict:
     return {"errors": errors, "warnings": warnings}
 
 
-def _kind_checks(book: Book, card: Card, add):
+def proof_self_premise(card: Card, cites: list[str] | None = None) -> bool:
+    claim = card.meta.get("proves")
+    if card.kind != "A3" or not claim:
+        return False
+    if cites is None:
+        steps = card.sections.get("steps", "")
+        cites = [x.strip() for group in BY_RE.findall(steps) for x in group.split(",") if x.strip()]
+    return claim in card.requires or claim in cites
+
+
+def _kind_checks(book: Book, card: Card, add, *, check_proof_premise: bool):
     cards, m, cid = book.cards, card.meta, card.id
     if card.kind == "A1" and m.get("variant") in ("recursive", "quotient-choice") and not m.get("well_defined"):
         add("error", "NO-WELL-DEFINED", cid, "recursive and quotient/choice definitions need well_defined: [claim]")
     if card.kind == "A3":
-        target = cards.get(m.get("proves"))
+        claim = m.get("proves")
+        target = cards.get(claim)
         if target is not None and target.kind not in ("A1", "A2", "A5"):
-            add("error", "PROVES-NON-CLAIM", cid, f"{m.get('proves')} is not an A2 claim (nor an A1 definition "
+            add("error", "PROVES-NON-CLAIM", cid, f"{claim} is not an A2 claim (nor an A1 definition "
                                                   f"or A5 exercise it supports)")
         steps = card.sections.get("steps", "")
+        cites = [x.strip() for g in BY_RE.findall(steps) for x in g.split(",") if x.strip()]
+        if check_proof_premise and proof_self_premise(card, cites):
+            add("warning", "PROOF-SELF-PREMISE", cid, f"uses the claim it proves ({claim}) as a premise")
         if card.legacy:
             return
-        cites = [x.strip() for g in BY_RE.findall(steps) for x in g.split(",") if x.strip()]
         for x in cites:
             if x not in cards:
                 add("error", "UNKNOWN-REF", cid, f"step cites unknown card {x}")
@@ -1334,16 +1349,28 @@ LIST_LINE = re.compile(r"^\s*(?:(\d+)[.)]|[-*])\s+(.*)$")
 
 def markdown_to_tex(text: str) -> str:
     """The small part of Markdown card text uses: **bold** and ordered or bulleted lists (math is left alone)."""
-    parts = MATH_SPAN.split(text)
+    displays = []
+
+    def protect_display(match):
+        formula = match[0]
+        if "\n" not in formula:
+            return formula
+        displays.append(formula)
+        return f"\x02{len(displays) - 1}\x02"
+
+    # A multiline display is one logical line for list parsing.
+    parts = MATH_SPAN.split(MATH.sub(protect_display, text))
     text = "".join(p if i % 2 else BOLD_MD.sub(r"\\textbf{\1}", p) for i, p in enumerate(parts))
-    out, items, kind = [], [], None
+    out, items, kind, start = [], [], None, 1
 
     def flush():
-        nonlocal items, kind
+        nonlocal items, kind, start
         if items:
             env = "enumerate" if kind == "ol" else "itemize"
-            out.append("\\begin{%s}\n" % env + "".join("\\item %s\n" % x for x in items) + "\\end{%s}" % env)
-        items, kind = [], None
+            counter = f"\\setcounter{{enumi}}{{{start - 1}}}\n" if kind == "ol" and start != 1 else ""
+            out.append(f"\\begin{{{env}}}\n{counter}" + "".join(f"\\item {item}\n" for item in items)
+                       + f"\\end{{{env}}}")
+        items, kind, start = [], None, 1
 
     for line in text.splitlines():
         m = LIST_LINE.match(line)
@@ -1351,6 +1378,8 @@ def markdown_to_tex(text: str) -> str:
             k = "ol" if m.group(1) else "ul"
             if kind not in (None, k):
                 flush()
+            if not items:
+                start = int(m[1]) if k == "ol" else 1
             kind = k
             items.append(m.group(2))
         elif items and line.strip() and line.startswith((" ", "\t")):
@@ -1359,7 +1388,7 @@ def markdown_to_tex(text: str) -> str:
             flush()
             out.append(line)
     flush()
-    return "\n".join(out)
+    return re.sub(r"\x02(\d+)\x02", lambda match: displays[int(match[1])], "\n".join(out))
 
 
 def tex_text(text: str) -> str:
@@ -1412,7 +1441,8 @@ def _index_lines(c: Card, macros: dict) -> str:
                     target = x.get("target") or card_label(c)
                     reading, term = x.get("reading") or x["term"], x["term"]
                     if macro in ("booktermindex", "bookformulaindex"):
-                        reading, term = format_index_term(reading), format_index_term(term)
+                        reading = format_index_term(reading)
+                        term = format_index_term(tex_unicode(term))
                     out.append(f"\\{macro}{{{target}}}{{{reading}}}{{{term}}}\n")
                 else:
                     out.append(f"\\index{{{x['term']}}}\n")
@@ -1440,7 +1470,7 @@ def _tex_card(book: Book, c: Card, language: str = "ja", macros: dict | None = N
         body = "\n".join(x for x in (s.get("hypotheses"), s.get("conclusion")) if x)
         return f"\\begin{{{env}}}{title}\n{label}{index}{body}\n\\end{{{env}}}\n"
     if c.kind == "A3":
-        return f"\\begin{{proof}}\n{s.get('steps', '')}\n\\end{{proof}}\n"
+        return f"\\begin{{proof}}\n{index}{s.get('steps', '')}\n\\end{{proof}}\n"
     if c.kind == "A4":
         return f"\\begin{{example}}\n{label}{index}{s.get('setting', '')}\n{s.get('verification', '')}\n\\end{{example}}\n"
     if c.kind == "A5":
@@ -1477,8 +1507,9 @@ def status(book: Book, route: str | None = None) -> dict:
     audit = [c for c in book.cards.values() if c.kind == "C2" and (route is None or c.route == route)]
     complete = bool(audit) and all(c.meta.get("scope_audit") in ("OK", "OUT") for c in audit) \
         and not open_major and not result["errors"]
+    route_ids = _route_ids(book, route) if route is not None else None
     in_route = [c for c in book.cards.values() if c.kind in ("A1", "A2", "A3", "A4", "A5", "A6")
-                and (route is None or c.id in _route_ids(book, route))]
+                and (route_ids is None or c.id in route_ids)]
     math = [c for c in in_route if not c.legacy]  # carried-over legacy cards are counted apart, not reviewed here
     review = {"math_cards": len(math), "reviewed_current": sum(1 for c in math if c.reviewed_ok(book)),
               "reviewed_stale": sum(1 for c in math if not c.reviewed_ok(book)

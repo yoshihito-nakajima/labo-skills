@@ -125,7 +125,7 @@ class PdfToolsTest(unittest.TestCase):
             r = run(str(OUTPUT_CHECK), "--pdf", str(new), "--previous", str(old), "--out", str(out))
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertEqual((out / "changed_pages.txt").read_text().split(), ["2"])
-            self.assertTrue((out / "machine_report.txt").exists())
+            self.assertIn("navigation: pass", (out / "machine_report.txt").read_text())
             self.assertFalse(list(out.glob("page-*.png")))  # nothing rendered unless asked
 
 

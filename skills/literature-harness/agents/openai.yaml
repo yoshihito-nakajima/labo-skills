@@ -1,0 +1,4 @@
+interface:
+  display_name: "Literature Harness"
+  short_description: "Survey what papers say about the items of a list: sourced records, summaries, gaps, relations and marks, cross-cited with method and writing harnesses"
+  default_prompt: "Use $literature-harness to check the records, summaries, coverage and search ledger, and rebuild the local pages."

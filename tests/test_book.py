@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import json
+import hashlib
 import re
 import subprocess
 import sys
@@ -110,6 +111,49 @@ class BookTests(unittest.TestCase):
             self.assertEqual(result["errors"], [], route)
         self.assertEqual(len([c for c in self.book().cards.values() if c.kind == "A1"]), 2)
 
+    def test_proof_cannot_require_or_cite_its_own_claim(self):
+        claim = "claim-even-sum"
+        for requires_claim, cites_claim in ((True, False), (False, True), (True, True), (False, False)):
+            with self.subTest(requires_claim=requires_claim, cites_claim=cites_claim):
+                requires = ["def-even", claim] if requires_claim else ["def-even"]
+                steps = f"Recall the goal [[{claim}]]. Write each integer as a double [by: def-even]."
+                if cites_claim:
+                    steps += f" The result follows [by: {claim}]."
+                put(self.root, "pool/arith/proof-even-sum.md",
+                    fact("proof-even-sum", "A3", variant="direct", proves=claim, owner=True, requires=requires),
+                    plan="Write both as doubles.", steps=steps)
+                warnings = bk.check(self.book(), "intro-a")["warnings"]
+                self.assertEqual(
+                    sum(line.startswith("PROOF-SELF-PREMISE proof-even-sum:") for line in warnings),
+                    int(requires_claim or cites_claim),
+                )
+
+    def test_proof_premise_check_with_route_limits_the_warning_to_placed_proofs(self):
+        claim = "claim-even-sum"
+        put(self.root, "pool/arith/proof-even-sum-alternate.md",
+            fact("proof-even-sum-alternate", "A3", variant="direct", proves=claim,
+                 owner=False, requires=[claim]), plan="Use the desired result.",
+            steps=f"Apply the statement [by: {claim}].")
+        self.assertNotIn("PROOF-SELF-PREMISE", codes(bk.check(self.book(), "intro-a"), "warnings"))
+        self.assertIn("PROOF-SELF-PREMISE", codes(bk.check(self.book()), "warnings"))
+
+    def test_blind_math_review_rejects_the_selected_claims_circular_owner(self):
+        from labo_tools import book_review as rv
+
+        claim = "claim-even-sum"
+        proof = "proof-even-sum"
+        put(self.root, "pool/arith/proof-even-sum.md",
+            fact(proof, "A3", variant="direct", proves=claim, owner=True, requires=[claim]),
+            plan="Use the desired result.", steps=f"Apply the statement [by: {claim}].")
+        book = self.book()
+        for index, ids in enumerate(([claim], [proof], ["def-even"])):
+            packet, = rv.review_input(book, "intro-a", self.root.parent / f"packet-{index}", cards=ids, exact=True)
+            if ids == ["def-even"]:
+                self.assertEqual(rv.review_scope(book, "intro-a", [packet], ids, blind=True)["ids"], ids)
+            else:
+                with self.assertRaisesRegex(bk.BookError, f"PROOF-SELF-PREMISE: {proof}"):
+                    rv.review_scope(book, "intro-a", [packet], ids, blind=True)
+
     def test_forward_reference_and_unlisted_borrow(self):
         p = self.root / "route/intro-a/route.yaml"
         data = yaml.safe_load(p.read_text(encoding="utf-8"))
@@ -193,6 +237,13 @@ class BookTests(unittest.TestCase):
         with self.assertRaisesRegex(bk.BookError, "BORROW-STALE"):
             build_reader(changed, "using")
         premise()
+
+        route("owning", ["def-pinned-premise", "claim-pinned", "alternate-pinned"])
+        self.assertEqual(bk.BorrowSnapshots(self.book()).version("owning", "claim-pinned"), borrow["version"])
+        route("owning", ["def-pinned-premise", {"card": "claim-pinned", "proof": "appendix"}, "alternate-pinned"])
+        self.assertEqual(bk.BorrowSnapshots(self.book()).version("owning", "claim-pinned"), borrow["version"])
+        route("owning", ["def-pinned-premise", {"card": "claim-pinned", "proof": "alternate-pinned"}, "proof-pinned"])
+        self.assertIn("BORROW-STALE", codes(bk.check(self.book(), "using")))
 
         route("owning", ["def-pinned-premise", {"card": "claim-pinned", "proof": "alternate-pinned"}])
         self.assertIn("BORROW-STALE", codes(bk.check(self.book(), "using")))
@@ -613,33 +664,341 @@ class OperationTests(unittest.TestCase):
     def test_review_packets_bind_to_fingerprints(self):
         from labo_tools import book_review as rv
         out = self.ws / "review/in"
-        dirs = rv.review_input(self.book(), "intro-a", out, "math", max_chars=900)
-        self.assertGreater(len(dirs), 1)
+        packet, = rv.review_input(self.book(), "intro-a", out, "math")
         with self.assertRaises(bk.BookError):
             rv.review_input(self.book(), "intro-a", out)
-        manifest = dirs[0] / "manifest.json"
+        manifest = packet / "manifest.json"
         data = json.loads(manifest.read_text())
         self.assertTrue(all("fp" in c for c in data["cards"]))
         report = self.ws / "report.md"
         report.write_text("no defect found", encoding="utf-8")
-        first = data["cards"][0]["id"]
-        put_path = self.book().cards[first].path
+        edited = "proof-parity"
+        put_path = self.book().cards[edited].path
         text = put_path.read_text(encoding="utf-8")
         put_path.write_text(text.replace("---\n", "---\n", 1) + "\nAn edit after the packet was frozen.\n", encoding="utf-8")
         res = rv.record_review(self.root, manifest, report, "pass")
-        self.assertIn(first, res["changed_since_packet"])
+        self.assertIn(edited, res["changed_since_packet"])
         self.assertTrue(len(res["recorded"]) == len(data["cards"]) - 1)
         book = self.book()
         some = res["recorded"][0]
         self.assertEqual(book.cards[some].meta["status"], "independent")
         self.assertTrue(book.cards[some].reviewed_current("math"))
-        self.assertNotEqual(book.cards[first].meta.get("status"), "independent")
+        self.assertNotEqual(book.cards[edited].meta.get("status"), "independent")
         st = bk.status(book, "intro-a")["review"]
         self.assertGreaterEqual(st["reviewed_current"], 1)
         meta = dict(book.cards[some].meta)
         put(self.root, str(book.cards[some].path.relative_to(self.root)), meta,
             **{k: v + " changed" for k, v in book.cards[some].sections.items()})
         self.assertIn("STALE-REVIEW", codes(bk.check(self.book()), "warnings"))
+
+    def test_blind_review_scope_rejects_old_verdicts_in_the_display(self):
+        card_path = self.root / "pool/arith/def-even.md"
+        original = self.book().cards["def-even"]
+        meta = dict(original.meta, status="independent", reviews=[
+            {"kind": "math", "result": "pass", "fp": original.fingerprint(), "report": "a" * 64},
+        ])
+        card_path.write_text(bk.dump_card(meta, original.body), encoding="utf-8")
+        canonical = card_path.read_bytes()
+        scope = self.ws / "blind-scope.txt"
+        scope.write_text("def-even\n", encoding="utf-8")
+        out = self.ws / "blind"
+        result = run_cli(self.ws, "review-input", "--route", "intro-a", "--exact",
+                         "--cards-file", str(scope), "--out", str(out))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        packet = out / "packet-01"
+        cards = packet / "cards.md"
+        marker, _, display = cards.read_text().partition("\n")
+        front = bk.FRONT_RE.match(display)
+        self.assertTrue(front[2].startswith(original.body + "\n\n---\n\n"))
+        self.assertEqual(yaml.safe_load(front[1]), {k: v for k, v in meta.items() if k not in ("status", "reviews")})
+        manifest = packet / "manifest.json"
+        data = json.loads(manifest.read_text())
+        self.assertEqual(data["cards"][0]["file_sha256"], hashlib.sha256(canonical).hexdigest())
+        self.assertEqual(card_path.read_bytes(), canonical)
+        args = ("review-scope", "--route", "intro-a", "--cards-file", str(scope), "--input", str(out))
+        self.assertEqual(run_cli(self.ws, *args, "--blind").returncode, 0)
+
+        cards.write_text(marker + "\n" + canonical.decode(), encoding="utf-8")
+        data["cards_sha256"] = hashlib.sha256(cards.read_bytes()).hexdigest()
+        manifest.write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(run_cli(self.ws, *args).returncode, 0)
+        rejected = run_cli(self.ws, *args, "--blind")
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn("review history is visible for def-even", rejected.stderr)
+
+    def test_c2_packet_includes_current_mapped_statement_and_proof_without_verdicts(self):
+        from labo_tools import book_review as rv
+
+        book = self.book()
+        proof = book.cards["proof-even-sum"]
+        proof.path.write_text(bk.dump_card(dict(proof.meta, status="independent", reviews=[
+            {"kind": "math", "result": "pass", "report": "a" * 64, "fp": proof.fingerprint()},
+        ]), proof.body), encoding="utf-8")
+        book = self.book()
+        mapping = "map-even-sum"
+        packet, = rv.review_input(book, "intro-a", self.ws / "c2-frozen", kind="output",
+                                  cards=[mapping], exact=True)
+        display = (packet / "cards.md").read_text()
+        for cid in ("claim-even-sum", "proof-even-sum"):
+            self.assertIn(f"<!-- CONTEXT {cid} [", display)
+            self.assertIn(book.cards[cid].body, display)
+        self.assertNotIn("result: pass", display)
+        self.assertNotIn("status: independent", display)
+        self.assertEqual(rv.review_scope(book, "intro-a", [packet], [mapping], blind=True)["ids"], [mapping])
+        proof.path.write_text(proof.path.read_text() + "\nChanged proof argument.\n", encoding="utf-8")
+        with self.assertRaisesRegex(bk.BookError, "changed since freeze: proof-even-sum"):
+            rv.review_scope(self.book(), "intro-a", [packet], [mapping], blind=True)
+
+    def test_review_packet_size_includes_context_and_preserves_scope(self):
+        from labo_tools import book_review as rv
+
+        book = self.book()
+        cards = ["claim-even-sum"]
+        single, = rv.review_input(book, "intro-a", self.ws / "together", cards=cards)
+        body = (single / "cards.md").read_text()
+        self.assertEqual(body.count("<!-- CONTEXT def-even "), 1)
+        self.assertNotIn("<!-- CONTEXT claim-even-sum ", body)
+        exact, = rv.review_input(book, "intro-a", self.ws / "exact", max_chars=len(body), cards=cards)
+        self.assertEqual((exact / "cards.md").read_text(), body)
+
+        limit = len(body) - 1
+        dirs = rv.review_input(book, "intro-a", self.ws / "split", max_chars=limit, cards=cards)
+        seen = []
+        for packet in dirs:
+            manifest = json.loads((packet / "manifest.json").read_text())
+            seen.extend(entry["id"] for entry in manifest["cards"])
+            self.assertLessEqual(len((packet / "cards.md").read_text()), limit)
+        self.assertEqual(seen, ["claim-even-sum", "proof-even-sum"])
+        self.assertIn("<!-- CONTEXT claim-even-sum ", (dirs[1] / "cards.md").read_text())
+
+        oversize, = rv.review_input(book, "intro-a", self.ws / "oversize", max_chars=1,
+                                    cards=["proof-even-sum"])
+        self.assertIn("required context", (oversize / "README.md").read_text())
+        self.assertIn("<!-- CONTEXT claim-even-sum ", (oversize / "cards.md").read_text())
+
+    def test_impact_json_includes_transitive_anchor_rereads(self):
+        book = self.book()
+        glue = book.cards["glue-a"]
+        put(self.root, str(glue.path.relative_to(self.root)),
+            dict(glue.meta, anchors={"claim-even-sum": book.cards["claim-even-sum"].fingerprint()}),
+            **glue.sections)
+        result = run_cli(self.ws, "impact", "def-even", "--format", "json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        impact = json.loads(result.stdout)
+        self.assertIn("claim-even-sum", impact["ids"])
+        self.assertIn("glue-a", impact["reread"])
+
+    def test_review_context_includes_exercise_example_and_cited_proof_statement(self):
+        from labo_tools import book_review as rv
+
+        put(self.root, "pool/arith/exer-even-one.md", fact("exer-even-one", "A5"),
+            question="Find the even neighbours of one.", solution="The exercise solution.")
+        put(self.root, "pool/arith/ex-no-even-one.md", fact("ex-no-even-one", "A4", variant="counterexample"),
+            setting="Consider one.", verification="One is odd.")
+        put(self.root, "pool/arith/claim-uses-three.md",
+            fact("claim-uses-three", "A2", variant="equivalence",
+                 requires=["exer-even-one", "ex-no-even-one", "proof-even-sum"]),
+            hypotheses="An integer is given.", conclusion="Claim.", quantifiers="For all integers.")
+        packet, = rv.review_input(self.book(), "intro-a", self.ws / "excerpts", cards=["claim-uses-three"])
+        body = (packet / "cards.md").read_text()
+        for excerpt in ("Find the even neighbours", "Consider one.", "One is odd.", "Proof of [[claim-even-sum]]",
+                        "$m+n$ is even."):
+            self.assertIn(excerpt, body)
+        self.assertNotIn("The exercise solution.", body)
+        self.assertNotIn("Write both as doubles.", body)
+
+    def test_review_scope_checks_split_packets_and_rejects_missing_extra_and_changed_ids(self):
+        scope = self.ws / "scope.txt"
+        scope.write_text("claim-even-sum\nproof-even-sum\n", encoding="utf-8")
+        out = self.ws / "exact-scope"
+        res = run_cli(self.ws, "review-input", "--route", "intro-a", "--exact",
+                      "--cards-file", str(scope), "--max-chars", "1", "--out", str(out))
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+        def check(*found):
+            flags = [flag for path in found for flag in ("--input", str(path))]
+            return run_cli(self.ws, "review-scope", "--route", "intro-a", "--cards-file", str(scope), *flags)
+
+        self.assertIn("REVIEW_SCOPE_OK cards=2", check(out).stdout)
+        self.assertIn("missing: proof-even-sum", check(out / "packet-01").stderr)
+        self.assertIn("duplicated:", check(out, out / "packet-01").stderr)
+        scope.write_text("claim-even-sum\n", encoding="utf-8")
+        self.assertIn("unexpected: proof-even-sum", check(out).stderr)
+
+        single = self.ws / "claim-only"
+        res = run_cli(self.ws, "review-input", "--route", "intro-a", "--exact",
+                      "--cards-file", str(scope), "--out", str(single))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("REVIEW_SCOPE_OK cards=1", check(single).stdout)
+        path = self.book().cards["claim-even-sum"].path
+        path.write_text(path.read_text() + "Changed conclusion.\n", encoding="utf-8")
+        self.assertIn("changed since freeze: claim-even-sum", check(single).stderr)
+
+    def test_review_input_reuses_exact_frozen_files_and_rejects_a_changed_request(self):
+        out = self.ws / "repeatable"
+        args = ("review-input", "--route", "intro-a", "--exact", "--reuse",
+                "--cards", "claim-even-sum", "--out", str(out))
+        first = run_cli(self.ws, *args)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        manifest = out / "packet-01/manifest.json"
+        original = manifest.read_bytes()
+        stamp = manifest.stat().st_mtime_ns
+        second = run_cli(self.ws, *args)
+        self.assertIn("reused ", second.stdout)
+        self.assertEqual((manifest.read_bytes(), manifest.stat().st_mtime_ns), (original, stamp))
+        changed = run_cli(self.ws, *args, "--compare", "claim-even-sum=claim-parity")
+        self.assertIn("comparisons differ", changed.stderr)
+        manifest.with_name("cards.md").write_text("Changed handoff text.\n")
+        damaged = run_cli(self.ws, *args)
+        self.assertIn("text hash differs", damaged.stderr)
+
+    def test_review_receipt_rechecks_each_cards_prerequisites_and_comparisons(self):
+        from labo_tools import book_review as rv
+
+        book = self.book()
+        target = "claim-even-sum"
+        premise = "def-even"
+        comparison = "claim-parity"
+        unaffected = "conv-integers"
+        selection = [target, unaffected]
+        out = self.ws / "context-versions"
+        packet, = rv.review_input(book, "intro-a", out, cards=selection, exact=True,
+                                  comparisons={target: [comparison]})
+        manifest = packet / "manifest.json"
+        data = json.loads(manifest.read_text())
+        self.assertIn(comparison, data["context"])
+        self.assertEqual(next(e for e in data["cards"] if e["id"] == target)["comparisons"], [comparison])
+        report = self.ws / "context-report.md"
+        report.write_text("Review of the frozen evidence.\n")
+
+        for cid in (premise, comparison):
+            with self.subTest(cid=cid):
+                path = book.cards[cid].path
+                original = path.read_text()
+                path.write_text(original + "\nChanged evidence.\n")
+                try:
+                    with self.assertRaisesRegex(bk.BookError, f"changed since freeze: {cid}"):
+                        rv.review_scope(self.book(), "intro-a", [out], selection)
+                    result = rv.record_review(self.root, manifest, report, "pass")
+                    self.assertEqual(result["recorded"], [unaffected])
+                    self.assertEqual(result["changed_evidence"], {target: [cid]})
+                    self.assertFalse(self.book().cards[target].reviewed_current())
+                finally:
+                    path.write_text(original)
+        self.assertEqual(rv.review_scope(self.book(), "intro-a", [out], selection)["ids"], selection)
+
+    def test_source_check_uses_c1_and_rejects_a_wrong_attachment_or_hash(self):
+        source = self.ws / "registered source.pdf"
+        source.write_bytes(b"registered edition")
+        digest = hashlib.sha256(source.read_bytes()).hexdigest()
+        put(self.root, "src/src-test.md", fact("src-test", "C1", sha256=digest, edition="edition one"),
+            biblio="Toy source.", edition="First edition.", pages="Page 1.")
+        plan = self.ws / "source-plan.json"
+        plan.write_text(json.dumps({"sources": [{"path": source.name, "sha256": digest}]}))
+        scope = self.ws / "source-scope.txt"
+        scope.write_text("def-even\n")
+        out = self.ws / "source-review"
+        self.assertEqual(run_cli(self.ws, "review-input", "--route", "intro-a", "--exact",
+                                 "--cards", "def-even", "--out", str(out)).returncode, 0)
+        check = ("review-scope", "--route", "intro-a", "--input", str(out), "--cards-file", str(scope),
+                 "--source-plan", str(plan), "--format", "json")
+        ok = run_cli(self.ws, *check, "--source", "src-test")
+        self.assertEqual(json.loads(ok.stdout)["sources"]["src-test"]["path"], str(source))
+        wrong = run_cli(self.ws, *check, "--source", "src-test=wrong.pdf")
+        self.assertIn("supplied source path differs", wrong.stderr)
+        source.write_bytes(b"another edition")
+        invalid = run_cli(self.ws, *check, "--source", "src-test")
+        self.assertIn("SHA-256 differs", invalid.stderr)
+
+    def test_math_delta_reuses_receipts_only_with_current_proof_and_prerequisite_versions(self):
+        from labo_tools import book_review as rev
+
+        book = self.book()
+        ids = ["def-even", "def-odd", "claim-even-sum", "proof-even-sum"]
+        scope = self.ws / "math-scope.txt"
+        scope.write_text("\n".join(ids) + "\n", encoding="utf-8")
+        packet, = rev.review_input(book, "intro-a", self.ws / "math-delta", cards=ids, exact=True)
+        manifest = packet / "manifest.json"
+        data = json.loads(manifest.read_text())
+        claim = next(entry for entry in data["cards"] if entry["id"] == "claim-even-sum")
+        self.assertEqual(claim["owner_proof"]["id"], "proof-even-sum")
+        report = self.ws / "math-report.md"
+        report.write_text("RESULT: pass CHECKED: all FINDINGS: none\n", encoding="utf-8")
+        args = ("review-delta", "--route", "intro-a", "--kind", "math", "--cards-file", str(scope),
+                "--prior", str(manifest), str(report), "--format", "json")
+        self.assertEqual(json.loads(run_cli(self.ws, *args).stdout)["recheck"], ids)
+        applied = run_cli(self.ws, "record-review", "--manifest", str(manifest), "--report", str(report))
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+        self.assertEqual(set(json.loads(run_cli(self.ws, *args).stdout)["carry"]), set(ids))
+
+        finding = self.ws / "math-proof-finding.md"
+        finding.write_text("RESULT: findings CHECKED: proof-even-sum FINDINGS: proof-even-sum\n", encoding="utf-8")
+        recorded = run_cli(self.ws, "record-review", "--manifest", str(manifest), "--report", str(finding))
+        self.assertEqual(recorded.returncode, 0, recorded.stderr)
+        delta = run_cli(self.ws, *args, "--prior", str(manifest), str(finding))
+        self.assertEqual(json.loads(delta.stdout)["recheck"], ["claim-even-sum", "proof-even-sum"])
+
+        owner = claim.pop("owner_proof")
+        manifest.write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(set(json.loads(run_cli(self.ws, *args).stdout)["carry"]), set(ids))
+        proof = self.book().cards["proof-even-sum"].path
+        proof.write_text(proof.read_text() + "\nChanged proof argument.\n", encoding="utf-8")
+        for owner_pin in (None, owner):
+            if owner_pin is not None:
+                claim["owner_proof"] = owner_pin
+                manifest.write_text(json.dumps(data), encoding="utf-8")
+            delta = json.loads(run_cli(self.ws, *args).stdout)
+            self.assertEqual(delta["recheck"], ["claim-even-sum", "proof-even-sum"])
+            self.assertEqual(set(delta["carry"]), {"def-even", "def-odd"})
+
+        even = self.book().cards["def-even"].path
+        even.write_text(even.read_text() + "\nChanged definition.\n", encoding="utf-8")
+        self.assertEqual(json.loads(run_cli(self.ws, *args).stdout)["recheck"], ids)
+
+    def test_output_delta_carries_registered_exact_passes_and_pins_c2_anchors(self):
+        b = self.book()
+        mapping, source, target = (b.cards[c] for c in ("map-even-sum", "toy-source", "claim-even-sum"))
+        put(self.root, str(source.path.relative_to(self.root)),
+            dict(source.meta, sha256="1" * 64), **source.sections)
+        put(self.root, str(mapping.path.relative_to(self.root)),
+            dict(mapping.meta, anchors={target.id: target.fingerprint()}), **mapping.sections)
+        out = self.ws / "output-review"
+        selected = [mapping.id, "def-even", "def-odd"]
+        scope = self.ws / "output-scope.txt"
+        scope.write_text("\n".join(selected) + "\n")
+        gen = run_cli(self.ws, "review-input", "--route", "intro-a", "--kind", "output", "--exact",
+                      "--cards-file", str(scope), "--out", str(out))
+        self.assertEqual(gen.returncode, 0, gen.stderr)
+        packet = out / "packet-01"
+        manifest = packet / "manifest.json"
+        anchors = (packet / "anchors.md").read_text()
+        self.assertIn(f"| `{target.id}` | {target.fingerprint()} | {target.fingerprint()} | match |", anchors)
+        data = json.loads(manifest.read_text())
+        self.assertIn(target.id, next(e for e in data["cards"] if e["id"] == mapping.id)["anchor_versions"])
+        report = self.ws / "output-report.md"
+        report.write_text(f"RESULT: findings CHECKED: all FINDINGS: {mapping.id}\n")
+        receipt = ("record-review", "--manifest", str(manifest), "--report", str(report))
+        delta = ("review-delta", "--route", "intro-a", "--cards-file", str(scope),
+                 "--prior", str(manifest), str(report), "--format", "json")
+        self.assertEqual(json.loads(run_cli(self.ws, *delta).stdout)["recheck"], selected)
+        self.assertIn("REVIEW_REPORT_OK", run_cli(self.ws, *receipt, "--check-only").stdout)
+        self.assertNotIn("reviews", self.book().cards["def-even"].meta)
+        applied = run_cli(self.ws, *receipt)
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+        result = json.loads(run_cli(self.ws, *delta).stdout)
+        self.assertEqual(result["recheck"], [mapping.id])
+        self.assertEqual(set(result["carry"]), {"def-even", "def-odd"})
+        report.write_text("RESULT: findings CHECKED: all FINDINGS: note-1 (minor)\n")
+        invalid = run_cli(self.ws, *receipt, "--check-only")
+        self.assertIn("use only comma-separated manifest card IDs", invalid.stderr)
+        report.write_text("RESULT: pass CHECKED: all FINDINGS: none\n")
+        applied = run_cli(self.ws, *receipt)
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+        changed = target.path
+        changed.write_text(changed.read_text() + "\nAn altered target.\n")
+        self.assertIn(mapping.id, json.loads(run_cli(self.ws, *delta).stdout)["recheck"])
+        stale = run_cli(self.ws, *receipt, "--check-only")
+        self.assertIn("review evidence changed for map-even-sum", stale.stderr)
 
     def test_finding_card_remembers_the_target_fingerprint(self):
         res = run_cli(self.ws, "new", "D1", "f-1", "--route", "intro-a", "--target", "claim-parity",
@@ -712,6 +1071,59 @@ class OperationTests(unittest.TestCase):
             fact("def-formula", "A1", variant="notation-only", formula_index=[entry]),
             definition=r"\[b=b\]")
         self.assertIn("EQUATION-NAVIGATION", codes(bk.check(self.book(), "intro-b")))
+
+    def test_reader_output_preserves_numbered_displays_and_formula_index(self):
+        from shutil import which
+        from unicodedata import normalize
+
+        from labo_tools.book_reader import build_reader
+
+        route_path = self.root / "route/intro-b/route.yaml"
+        route = yaml.safe_load(route_path.read_text(encoding="utf-8"))
+        route["typed_navigation"] = True
+        route["sections"][0]["items"].append("exer-reader-output")
+        route_path.write_text(yaml.safe_dump(route), encoding="utf-8")
+        put(self.root, "pool/arith/exer-reader-output.md",
+            fact("exer-reader-output", "A5", formula_index=[
+                {"term": "ω index entry", "reading": "omega", "target": "eq:reader-display"},
+            ]), question="Read the three stages.", solution=r"""1. First stage.
+   \[
+   a=a \label{eq:reader-display}
+   \]
+   Text after the formula.
+
+2. Second stage.
+
+3. Third stage.""")
+        book = self.book()
+        tex = bk.render_tex(book, "intro-b", "L4", standalone=True, language="en")
+        equation = re.search(r"\\begin\{equation\}\\label\{eq:reader-display\}(.*?)\\end\{equation\}", tex, re.S)
+        self.assertIsNotNone(equation)
+        self.assertNotIn(r"\end{enumerate}", equation[1])
+        self.assertIn("\\setcounter{enumi}{1}\n\\item Second stage.", tex)
+        self.assertIn("\\setcounter{enumi}{2}\n\\item Third stage.", tex)
+        self.assertIn(r"\bookformulaindex{eq:reader-display}{omega}{\protect\ensuremath{\protect\omega} index entry}", tex)
+
+        page = build_reader(book, "intro-b", language="en")
+        self.assertRegex(page, r'<ol><li>First stage.*?id="eq:reader-display".*?Text after the formula\.</li></ol>')
+        self.assertIn('<ol start="2"><li>Second stage.</li></ol>', page)
+        self.assertIn('<ol start="3"><li>Third stage.</li></ol>', page)
+        self.assertIn("ω index entry", page)
+
+        if all(which(name) for name in ("xelatex", "makeindex", "pdftotext")):
+            work = self.ws / "reader-output"
+            work.mkdir()
+            (work / "main.tex").write_text(tex, encoding="utf-8")
+            latex = ["xelatex", "-interaction=nonstopmode", "-halt-on-error", "main.tex"]
+            for command in (latex, ["makeindex", "formulas.idx"], latex, latex):
+                result = subprocess.run(command, cwd=work, capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stdout[-1500:] + result.stderr[-1500:])
+            result = subprocess.run(["pdftotext", "-layout", "main.pdf", "-"], cwd=work,
+                                    capture_output=True, text=True, timeout=10, check=True)
+            self.assertRegex(result.stdout, r"(?m)^\s*2\.\s+Second stage\.")
+            self.assertRegex(result.stdout, r"(?m)^\s*3\.\s+Third stage\.")
+            self.assertIn("ω index entry", normalize("NFKC", result.stdout))
+            self.assertNotRegex((work / "main.log").read_text(), r"Missing character:.*(?:ω|U\+03C9)")
 
     def test_render_standalone_resolves_card_mentions(self):
         put(self.root, "pool/arith/claim-ref.md", fact("claim-ref", "A2", variant="existence", requires=["def-even"]),
@@ -1055,6 +1467,7 @@ class RoundsTests(ScriptedTakeIn):
         self.take_in()
         run = self.nxt("reviewer", claim="rv")
         self.assertEqual(run["action"], "RUN")
+        self.assertIn("--exact --cards-file", run["command"])
         self.run_command(run)
         job = self.nxt("reviewer", claim="rv")
         self.assertEqual((job["action"], job["worker_role"]), ("DISPATCH", "reviewer"))
@@ -1090,6 +1503,35 @@ class RoundsTests(ScriptedTakeIn):
         self.assertIn("--done", Path(triage["prompt_file"]).read_text(encoding="utf-8"))
         self.assertIn("marked done", run_cli(self.ws, "release", triage["unit"], "--done").stdout)
         self.assertNotEqual(self.nxt("producer").get("unit"), triage["unit"])
+
+    def test_triage_uses_a_late_finding_id_in_new_and_legacy_receipts(self):
+        self.take_in()
+        ids = [f"def-scope-{i:02d}" for i in range(45)]
+        for cid in ids:
+            put(self.root, f"pool/parity/{cid}.md", fact(cid, "A1", variant="predicate"), definition="A predicate.")
+        result = self.cli("review-input", "--route", "toy-parity", "--exact", "--cards", ",".join(ids),
+                          "--out", str(self.ws / "rev/c1/input"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        case = self.ws / "rev/c1"
+        (case / "result").mkdir()
+        report = case / "result/packet-01.md"
+        report.write_text("One late finding.\nRESULT: findings CHECKED: all FINDINGS: outside-scope\n")
+        result = run_cli(self.ws, "record-review", "--packet", str(case / "input/packet-01"))
+        self.assertIn("FINDINGS IDs must be included in CHECKED", result.stderr)
+        report.write_text(f"One late finding.\nRESULT: findings CHECKED: all FINDINGS: {ids[-1]}\n")
+        self.run_command(self.nxt("reviewer"))
+        receipt_path = case / "result/packet-01.recorded.json"
+        receipt = json.loads(receipt_path.read_text())
+        self.assertEqual(receipt["finding_ids"], [ids[-1]])
+        for legacy in (False, True):
+            if legacy:
+                receipt.pop("finding_ids")
+                receipt.pop("report_sha256")
+                receipt_path.write_text(json.dumps(receipt))
+            triage = self.nxt("producer")
+            self.assertIn(f"current finding targets (1): {ids[-1]}", triage["inputs"])
+            self.assertTrue(any("frozen manifest:" in item for item in triage["inputs"]))
+            self.assertFalse(any(ids[0] in item for item in triage["inputs"]))
 
     def test_a_report_without_the_result_line_is_refused_and_a_changed_card_voids_the_packet(self):
         self.take_in()
@@ -1185,6 +1627,140 @@ class PerCardResultTests(ScriptedTakeIn):
                   reason="the reviewer's point is about wording outside the statement")
         book = bk.Book(self.root)
         self.assertTrue(book.cards["claim-odd-product"].reviewed_ok(book))
+
+    def test_manifest_intake_uses_the_footer_and_retries_without_duplicate_stamps(self):
+        self.take_in()
+        out = self.ws / "mixed-review"
+        self.cli("review-input", "--route", "toy-parity", "--out", str(out), "--unreviewed", "math")
+        report = self.ws / "mixed-review.md"
+        report.write_text("Independent mixed result.\n"
+                          "RESULT: findings CHECKED: def-even,claim-odd-product FINDINGS: claim-odd-product\n")
+        args = ("record-review", "--manifest", str(out / "packet-01/manifest.json"),
+                "--report", str(report), "--format", "json")
+        conflicting = run_cli(self.ws, *args, "--result", "pass")
+        self.assertIn("contradicts the verdict", conflicting.stderr)
+        unchecked = run_cli(self.ws, *args, "--ids", "proof-odd-product")
+        self.assertIn("report's CHECKED scope", unchecked.stderr)
+        for _ in range(2):
+            recorded = run_cli(self.ws, *args)
+            self.assertEqual(recorded.returncode, 0, recorded.stderr)
+            self.assertEqual(json.loads(recorded.stdout)["finding_ids"], ["claim-odd-product"])
+        book = bk.Book(self.root)
+        self.assertTrue(book.cards["def-even"].reviewed_ok(book))
+        self.assertFalse(book.cards["claim-odd-product"].reviewed_ok(book))
+        for cid in ("def-even", "claim-odd-product"):
+            self.assertEqual(len(book.cards[cid].meta["reviews"]), 1)
+        payload = json.loads(recorded.stdout)
+        self.assertTrue(payload["not_listed"])
+        invalid_footer = "RESULT: findings CHECKED: def-even FINDINGS: def-even / another\n"
+        report.write_text(invalid_footer)
+        self.assertIn("malformed review RESULT line", run_cli(self.ws, *args, "--result", "pass").stderr)
+
+
+class ReviewReceiptTests(unittest.TestCase):
+    def setUp(self):
+        from labo_tools import book_review as review
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.ws = Path(tmp.name).resolve()
+        self.root = self.ws / "book"
+        self.root.mkdir()
+        make(self.root)
+        self.case = self.ws / "frozen"
+        self.report = self.case / "result/math-review.md"
+        self.report.parent.mkdir(parents=True)
+        self.next_request = self.ws / "next.md"
+        self.next_request.write_text("Independent output review of this version.\n", encoding="utf-8")
+        book = bk.Book(self.root, use_cache=False)
+        packet, = review.review_input(book, "intro-a", self.case / "input", cards=["claim-even-sum"])
+        manifest = json.loads((packet / "manifest.json").read_text())
+        self.full = manifest["cards"]
+        self.ids = ",".join(entry["id"] for entry in self.full)
+        scope = {}
+        for entry in self.full:
+            card = book.cards[entry["id"]]
+            scope[card.id] = {"file": card.path.relative_to(self.root).as_posix(),
+                              "sha256": entry["file_sha256"], "fp": entry["fp"]}
+        for cid in [*scope, *manifest["context"]]:
+            src = book.cards[cid].path
+            dest = self.case / "canonical" / src.relative_to(self.root)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(src.read_bytes())
+        (self.case / "scope.json").write_text(json.dumps({"route": "intro-a", "full_cards": scope}))
+        hashes = {path.relative_to(self.case).as_posix(): review._sha(path)
+                  for path in self.case.rglob("*") if path.is_file()}
+        (self.case / "freeze.json").write_text(json.dumps(hashes))
+        self.live = {cid: card.path for cid, card in book.cards.items()}
+
+    def cli(self, mode, *options, reviewer="reviewer-run"):
+        return run_cli(self.ws, "review-receipt", mode, "--case", "frozen", "--reviewer", reviewer, *options)
+
+    def prepare(self):
+        result = self.cli("prepare", "--producer", "producer-run", "--next-request", "next.md")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def clean_report(self, ids=None):
+        self.report.write_text("Proof and use of the integer convention checked.\n"
+                               f"REVIEWER: reviewer-run\nRESULT: pass CHECKED: {ids or self.ids} FINDINGS: none\n")
+
+    def test_receipt_checks_then_records_once_and_emits_single_next_line(self):
+        self.prepare()
+        self.clean_report()
+        result = self.cli("check")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ["ELIGIBLE checked=2"])
+        self.assertFalse((self.case / "result/review-receipt.json").exists())
+        self.assertFalse(bk.parse_card(self.live["claim-even-sum"]).meta.get("reviews"))
+        for _ in range(2):
+            result = self.cli("apply")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.splitlines(), [f"NEXT checked=2 request={self.next_request}"])
+        for entry in self.full:
+            card = bk.parse_card(self.live[entry["id"]])
+            self.assertEqual(card.meta["status"], "independent")
+            self.assertEqual(len(card.meta["reviews"]), 1)
+        self.assertFalse(bk.parse_card(self.live["def-even"]).meta.get("reviews"))
+        self.report.write_text(self.report.read_text().replace("Proof", "Proof (edited)"))
+        self.assertIn("differs from the recorded receipt", self.cli("apply").stderr)
+
+    def test_independence_and_explicit_coverage(self):
+        result = self.cli("prepare", "--producer", "reviewer-run")
+        self.assertIn("distinct", result.stderr)
+        self.prepare()
+        self.assertIn("already assigned", self.cli("prepare", "--producer", "producer-run").stderr)
+        self.clean_report()
+        self.assertIn("independent assignment", self.cli("apply", reviewer="other-run").stderr)
+        for ids in ("all", self.full[0]["id"], self.ids + ",def-even", self.ids + "," + self.full[0]["id"]):
+            self.clean_report(ids)
+            self.assertEqual(self.cli("apply").returncode, 2, ids)
+        self.report.write_text("Evidence.\nREVIEWER: reviewer-run\nRESULT: findings\n")
+        self.assertIn("manual intake", self.cli("apply").stderr)
+        self.assertFalse(bk.parse_card(self.live["claim-even-sum"]).meta.get("reviews"))
+
+    def test_changed_prerequisite_or_artifact_rejects_entire_receipt(self):
+        self.prepare()
+        self.clean_report()
+        path = self.live["def-even"]
+        card = bk.parse_card(path)
+        card.meta["requires"] = []
+        path.write_text(bk.dump_card(card.meta, card.body))
+        self.assertEqual(card.fingerprint(), bk.parse_card(path).fingerprint())
+        result = self.cli("apply")
+        self.assertIn("changed since freeze: def-even", result.stderr)
+        self.assertFalse(bk.parse_card(self.live["claim-even-sum"]).meta.get("reviews"))
+        path.write_bytes((self.case / "canonical" / path.relative_to(self.root)).read_bytes())
+        self.next_request.write_text("Different continuation.\n")
+        self.assertIn("next request changed", self.cli("apply").stderr)
+        manifest = self.case / "input/packet-01/manifest.json"
+        manifest.write_text(manifest.read_text() + "\n")
+        self.assertIn("freeze mismatch", self.cli("apply").stderr)
+
+    def test_next_compact_keeps_the_action_on_one_line(self):
+        result = run_cli(self.ws, "next", "--route", "intro-a", "--compact")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        line, = result.stdout.splitlines()
+        self.assertRegex(line, r"^(RUN|DISPATCH|WAIT|BLOCKED|DONE) .*FINGERPRINT=[a-f0-9]{10}")
 
 
 class CarriedOverLegacyTests(ScriptedTakeIn):

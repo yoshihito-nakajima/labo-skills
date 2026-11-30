@@ -83,6 +83,15 @@ class WritingHarnessTests(unittest.TestCase):
         code, out = self.check_json()
         self.assertIn("x-why-settled: evidence lab:code-b not found", out["errors"])
 
+    def test_fingerprints_for_other_harnesses(self):
+        r = self.run_cards("fingerprints")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        fps = json.loads(r.stdout)
+        self.assertIn("thm-sum-settled", fps)
+        self.assertNotIn("x-why-settled", fps)   # prose cards are not facts
+        self.edit("cards/prop/thm-sum-settled.md", r"\le\max", r"\leq\max")
+        self.assertNotEqual(json.loads(self.run_cards("fingerprints").stdout)["thm-sum-settled"], fps["thm-sum-settled"])
+
     def test_structure_order_and_unused_facts(self):
         self.edit("structure.yaml", "      - lem-tail\n      - thm-sum-settled\n",
                   "      - thm-sum-settled\n      - lem-tail\n")

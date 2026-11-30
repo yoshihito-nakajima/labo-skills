@@ -34,28 +34,56 @@ See [parent-model verification](../../long-run-rounds/SKILL.md#親の実行モ�
 - Give the coordinator the next action, unit or packet ID, result path and counts. Keep report contents, full
   diffs and trace logs in files for the worker. Put one receipt in the durable run record per completed unit.
   Keep the dispatch ID and fixed version durable when the unit starts, and combine related writes in one command.
-- Use the same frozen packet for routine receipt and coverage registration. When an eligible independent
-  reviewer returns an unambiguous result for the explicit scope, use the existing `record-review` command and
-  its fingerprint checks. Send findings, partial or inconsistent returns, and version mismatches to the
-  responsible producer or an intake worker. Keep custom cases on their existing receipt path until their
-  provenance, checked scope and fingerprints are accepted by the mechanical path.
+  Use the [Codex round budget procedure](../../long-run-rounds/references/codex-round-budget.md) for short
+  handoffs, checkpoints and matched cost trials. Evaluate them against the checked scope in the receipt.
+- For a frozen handoff case with a complete no-finding math review, prepare the [machine receipt](review-receipt.md)
+  before dispatch and accept it on the independent worker's completion. The receipt emits the preassigned next
+  request in one line. Route findings, incomplete returns and version mismatches through ordinary intake.
+  Hand the reviewer the location and obligation to check, the frozen evidence and the applicable review
+  instructions. Keep the producer's repair rationale, prior verdicts and preferred answer in the intake record.
+- While a worker is active, yield to the host's completion notification. Refresh the pointer on completion, a
+  substantive change, or the scheduled recovery check for a lost notification or abandoned claim. Repeated
+  unchanged waits do not need a model turn, guard, or another log entry. Guard the next live write or dispatch.
 - Batch neighbouring exercises or examples with the same direct prerequisites and source scope at a stable
-  section boundary. Still require checked IDs and the full independent review of the agreed scope. Split a
-  packet that is too large to review in one fresh context, or whose prerequisites are still changing.
+  section boundary. Use the [production checks](reading-loop.md#checks-before-freezing) before fixing the
+  unit. Require checked IDs and the full independent review of the agreed scope. Size the packet including
+  its context and split the assignment if it is too large or its prerequisites are still changing. Check
+  output mechanically on the build in use and combine independent visual checks at a stable chapter boundary.
+  Check changes affecting the next unit and high-impact reader features on the version that introduces them.
+- Keep the first independent math review of every assigned new or changed claim and its owned proof complete.
+  A repair recheck uses the locations in the open findings and the proofs, hypotheses, prerequisites and
+  downstream uses they affect. Give the rechecker the fixed case, those locations and the prior review record.
+  Use the [returned-report procedure](intake-review.md#4-returned-report) for exact finding IDs, recheck
+  scope and the separate receipt for source-only findings.
+  In a repair, compute `review-delta` against the complete scope and recorded passes before assigning the
+  independent recheck. Use `--kind math` for mathematics and `--kind output` for source or output.
+  Keep the exact carried evidence with the completed unit.
+  Read the relevant source passages and prerequisite proofs in full when the finding or its effects require them.
+  Carry forward checked items using the recorded prior coverage and matching fingerprints for the item and its
+  relevant dependencies. Reopen the affected scope when those checks fail. Record the newly checked scope and
+  the evidence carried forward in the same receipt.
+- Build each distinct reader input once for a fixed handoff. When a repair only corrects a source locator or
+  review ledger, verify that all reader inputs (including rendered references, route, indexes and build
+  configuration) and the recorded output hashes still match. Reference the existing fixed PDF and HTML with
+  their check evidence. Build and check the new version when any reader input changes or equivalence cannot
+  be established. Carry deferred visual checks to the next stable applicable build and require their receipt
+  for release.
 - At a round boundary, use the durable progress pointer to resume after a host-supported context reset if the
   coordinator's context has grown substantially. Track model calls and newly supplied input, cached input and
-  output separately, along with completed units and current review coverage.
+  output separately, along with completed units and current review coverage. For a matched trial, identify
+  initial production and finding-driven repair separately in the unit receipts. Record how many cards were
+  reopened and the independently checked scope, and use the existing round metrics for input by role.
 
 ## The one call
 
 ```sh
 labo book next --route R --role producer|reviewer|all --review-dir D --work-dir W \
-    --source-text TEXTDIR [--source-text ...] --claim HOLDER [--format json]
+    --source-text TEXTDIR [--source-text ...] --claim HOLDER [--compact | --format json]
 ```
 
 Use `--role all` for one coordinator. Use `producer` and `reviewer` when intentionally running two coordinators
-in parallel. Pass `--claim` for a live run. Without it the call is a dry run. The answer (first line of text output, or the
-`action` field of JSON) is exactly one of:
+in parallel. Pass `--claim` for a live run. Without it the call is a dry run. Use `--compact` for a single native-coordinator action line with its fingerprint.
+The answer (first line of text output, or the `action` field of JSON) is exactly one of:
 
 | Answer | The coordinator |
 |---|---|

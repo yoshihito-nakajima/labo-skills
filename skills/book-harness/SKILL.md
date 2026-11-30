@@ -59,7 +59,9 @@ books and papers, use the [reuse check](../knowledge-dependencies/SKILL.md#reuse
 ## Work
 
 - Use one route workflow from [reading and writing](references/reading-loop.md) through
-  [self-check, independent review, repair and closure](references/intake-review.md). One coordinator can carry
+  [self-check, independent review, repair and closure](references/intake-review.md).
+  Before drafting a source-backed unit, pin the exact adopted passages and direct prerequisite versions in the
+  existing unit record. One coordinator can carry
   the route through the cycle. Give independent reviewers fixed inputs in a fresh context and return their
   findings to the producer for repair and recheck.
 - For Japanese books and lecture notes, use the [writing rules](references/writing-rules.md) for fact cards, route prose and self-reading.
@@ -67,11 +69,11 @@ books and papers, use the [reuse check](../knowledge-dependencies/SKILL.md#reuse
 - Pool search, relations between books, routes, `includes`, show levels, borrows: [pool and route](references/pool-and-route.md).
 - Tidying a large pool — merge, rename, retire, legacy cards, dependency candidates, concurrent writers, scale:
   [pool operations](references/pool-operations.md).
-- Give readers the reading page with `book read`. Use `book html` for card searches and
+- Give readers the shared book/paper reading layout with `book read`. Use `book html` for card searches and
   dependency inspection. See [views](references/views.md) for local output and comment handoff.
 - Read [building](references/building.md) before the first reader-facing PDF. It connects the cards to the
   project's actual build, typed references, colors, indexes and output checks.
-- Running source-backed units unattended, including the live parent-model check and bounded handoffs: [rounds](references/rounds.md).
+- Running source-backed units unattended, including bounded handoffs and reuse of checked scope and output after repairs: [rounds](references/rounds.md#parent-model-and-per-round-cost).
 - Moving existing TeX and catalogs into cards: [migration](references/migration.md).
 - Complete card shapes, one of each kind: [examples](references/examples.md); every `check` code: [check codes](references/check-codes.md).
 

@@ -34,9 +34,10 @@ from . import book_review as rev
 from .book import Book, BookError, book_lock
 
 SKILL_DIR = Path(__file__).resolve().parents[2] / "skills" / "book-harness"
-RESULT_RE = re.compile(r"^RESULT:\s*(pass|findings)\b(.*)$", re.I)
-CHECKED_RE = re.compile(r"CHECKED:\s*([A-Za-z0-9,\- ]+?)(?=\s+FINDINGS:|$)", re.I)
-FINDINGS_RE = re.compile(r"FINDINGS:\s*([A-Za-z0-9,\- ]+|none)", re.I)
+RESULT_IDS = r"[A-Za-z0-9-]+(?:\s*,\s*[A-Za-z0-9-]+)*"
+RESULT_RE = re.compile(
+    rf"RESULT:\s*(pass|findings)(?:\s+CHECKED:\s*({RESULT_IDS}))?"
+    rf"(?:\s+FINDINGS:\s*({RESULT_IDS}))?", re.I)
 ROLES = ("producer", "reviewer", "all")
 
 
@@ -89,30 +90,39 @@ def release(root: Path, unit: str, done: bool = False) -> str:
 
 
 def parse_result(text: str) -> dict | None:
-    """The machine line a reviewer ends a report with: `RESULT: pass|findings [CHECKED: a,b,c|all]`."""
-    for line in reversed([x.strip() for x in text.splitlines() if x.strip()]):
-        m = RESULT_RE.match(line)
-        if m:
-            checked = CHECKED_RE.search(m.group(2) or "")
-            ids = None
-            if checked and checked.group(1).strip().lower() != "all":
-                ids = [x.strip() for x in checked.group(1).split(",") if x.strip()]
-            found = FINDINGS_RE.search(m.group(2) or "")
-            flagged = None
-            if found:
-                flagged = [] if found.group(1).strip().lower() == "none" else \
-                    [x.strip() for x in found.group(1).split(",") if x.strip()]
-            return {"result": m.group(1).lower(), "ids": ids, "findings": flagged}
-        break
-    return None
+    """Parse the machine result line at the end of a report."""
+    line = text.rstrip().rsplit("\n", 1)[-1].strip()
+    match = RESULT_RE.fullmatch(line)
+    if not match:
+        return None
+    result, checked, found = match.groups()
+    ids = None if not checked or checked.lower() == "all" else [x.strip() for x in checked.split(",")]
+    flagged = None if not found else [] if found.lower() == "none" else [x.strip() for x in found.split(",")]
+    return {"result": result.lower(), "ids": ids, "findings": flagged}
 
 
-def packet_state(book: Book, packet: Path, ttl_hours: float) -> dict:
+def _checked_scope(data: dict, parsed: dict) -> set[str]:
+    scope = {entry["id"] for entry in data["cards"]}
+    ids, flagged = parsed["ids"], parsed["findings"]
+    checked = scope if ids is None else set(ids)
+    if not checked or not checked <= scope or (ids is not None and len(checked) != len(ids)):
+        raise BookError("CHECKED needs distinct REVIEW card IDs in the frozen manifest")
+    if flagged is not None and (not set(flagged) <= checked or len(set(flagged)) != len(flagged)):
+        raise BookError("FINDINGS IDs must be included in CHECKED and listed once")
+    if parsed["result"] == "pass" and flagged:
+        raise BookError("RESULT pass cannot include finding IDs")
+    return checked
+
+
+def packet_state(book: Book, packet: Path, ttl_hours: float, versions: dict | None = None) -> dict:
     manifest = json.loads((packet / "manifest.json").read_text(encoding="utf-8"))
     case = packet.parent.parent
     result = case / "result" / f"{packet.name}.md"
     recorded = case / "result" / f"{packet.name}.recorded.json"
-    live = [c["id"] for c in manifest["cards"] if c["id"] in book.cards and book.cards[c["id"]].fingerprint() == c["fp"]]
+    kind = manifest.get("kind", "math")
+    if versions is None:
+        versions = {}
+    live = [c["id"] for c in manifest["cards"] if not rev.changed_review_evidence(book, c, kind, versions)]
     age = (time.time() - (packet / "manifest.json").stat().st_mtime) / 3600
     if recorded.is_file():
         state = "recorded"
@@ -123,37 +133,173 @@ def packet_state(book: Book, packet: Path, ttl_hours: float) -> dict:
     else:
         state = "open"
     return {"packet": packet, "result": result, "recorded": recorded, "state": state, "live": live,
-            "ids": [c["id"] for c in manifest["cards"]], "unit": f"review:{case.name}/{packet.name}", "kind": manifest.get("kind", "math")}
+            "ids": [c["id"] for c in manifest["cards"]], "unit": f"review:{case.name}/{packet.name}", "kind": kind}
 
 
 def packets(book: Book, review_dir: Path | None, ttl_hours: float) -> list:
     if review_dir is None or not Path(review_dir).is_dir():
         return []
     out = []
+    versions = {}
     for m in sorted(Path(review_dir).glob("*/input/packet-*/manifest.json")):
         try:
-            out.append(packet_state(book, m.parent, ttl_hours))
+            out.append(packet_state(book, m.parent, ttl_hours, versions))
         except (OSError, ValueError, KeyError):
             continue
     return out
 
 
+def record_from_report(root: Path, manifest: Path, report: Path, result: str | None = None,
+                       kind: str | None = None, ids: list[str] | None = None, *, check_only: bool = False) -> dict:
+    """Use the same card-level verdicts for both record-review entry points."""
+    evidence = report.read_bytes()
+    report_digest = hashlib.sha256(evidence).hexdigest()
+    text = evidence.decode("utf-8")
+    footer = text.rstrip().rsplit("\n", 1)[-1].strip()
+    parsed = parse_result(text)
+    if parsed is None and re.match(r"RESULT:\s*(?:pass|findings)\b", footer, re.I):
+        raise BookError(f"{report}: malformed review RESULT line; use only comma-separated manifest card "
+                        "IDs in CHECKED and FINDINGS (no issue numbers or severity labels)")
+    if parsed is None:
+        if result is None or check_only:
+            raise BookError(f"{report} needs a RESULT line, or an explicit --result for an unstructured report")
+        flagged = None
+    else:
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        checked = _checked_scope(data, parsed)
+        flagged = parsed["findings"]
+        if check_only:
+            rev.packet_files_match(manifest, data)
+            if not re.search(r"\bCHECKED:", footer, re.I):
+                raise BookError("a report must specify the checked card IDs in CHECKED")
+            if parsed["result"] == "findings" and not flagged:
+                raise BookError("a findings report must name the affected card IDs in FINDINGS")
+        if ids is not None and (not ids or not set(ids) <= checked):
+            raise BookError("--ids must be included in the report's CHECKED scope")
+        selected = checked if ids is None else set(ids)
+        if result and result != parsed["result"]:
+            if result != "pass" or flagged is None or selected.intersection(flagged):
+                raise BookError("--result contradicts the verdict for the selected IDs")
+        result = result or parsed["result"]
+        ids = parsed["ids"] if ids is None else ids
+    out = rev.record_review(root, manifest, report, result, kind, ids, flagged=flagged,
+                            report_digest=report_digest, check_only=check_only)
+    if check_only and out.get("changed_evidence"):
+        raise BookError("review evidence changed for " + ", ".join(out["changed_evidence"]))
+    out["result"] = result
+    out["finding_ids"] = None if flagged is None else [cid for cid in dict.fromkeys(flagged) if cid in out["recorded"]]
+    out["report_sha256"] = report_digest
+    if check_only:
+        out["eligible"] = out.pop("recorded")
+    return out
+
+
+def review_delta(book: Book, route: str, expected: list[str], priors: list[tuple[Path, Path]],
+                 *, kind: str = "output") -> dict:
+    """Choose math or source/output rechecks using exact versions and registered prior passes."""
+    scope = set(expected)
+    if not scope or len(scope) != len(expected) or not scope <= book.cards.keys():
+        raise BookError(f"the {kind} review scope must contain distinct current card IDs")
+    versions, carried, carried_context = {}, {}, {}
+    math_findings = set()
+    for manifest, report in priors:
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        if data["route"] != route or data.get("kind", "math") != kind:
+            raise BookError(f"need a prior {kind} manifest for {route}: {manifest}")
+        rev.packet_files_match(manifest, data)
+        raw = report.read_bytes()
+        verdict = parse_result(raw.decode("utf-8"))
+        if verdict is None:
+            raise BookError(f"prior review needs a machine result line: {report}")
+        checked = _checked_scope(data, verdict)
+        flagged = verdict["findings"]
+        digest = hashlib.sha256(raw).hexdigest()
+        required = {"context_versions", "evidence_version"}
+        if kind == "output":
+            required.update(("anchor_versions", "source_versions"))
+        current_passes = {}
+        for entry in data["cards"]:
+            cid = entry["id"]
+            if cid not in checked or (kind == "output" and cid not in scope):
+                continue
+            if rev.changed_review_evidence(book, entry, kind, versions):
+                continue
+            card = book.cards[cid]
+            registered = {stamp.get("result") for stamp in card.meta.get("reviews") or []
+                          if stamp.get("kind") == kind and stamp.get("fp") == entry["fp"]
+                          and stamp.get("report") == digest}
+            if verdict["result"] == "findings" and (flagged is None or cid in flagged):
+                if kind == "output" or "findings" in registered:
+                    carried.pop(cid, None)
+                    if kind == "math":
+                        math_findings.add(cid)
+                continue
+            if "cards_sha256" not in data or not required <= entry.keys():
+                continue
+            if kind == "output":
+                if any(not e["sha256"] for e in entry["source_versions"].values()):
+                    continue
+                if card.kind == "C2" and any(not a["current"] or a["stored"] != a["current"]
+                                             for a in entry["anchor_versions"].values()):
+                    continue
+            if "pass" in registered and (kind != "math" or not bk.proof_self_premise(card)):
+                current_passes[cid] = entry
+        if kind == "math":
+            math_findings.difference_update(current_passes)
+        for cid, entry in current_passes.items():
+            if cid not in scope:
+                continue
+            if kind == "math":
+                card = book.cards[cid]
+                owner = rev.math_owner_version(book, card, versions)
+                if owner and bk.proof_self_premise(book.cards[owner["id"]]):
+                    continue
+                if "owner_proof" in entry:
+                    if entry["owner_proof"] != owner:
+                        continue
+                elif owner and owner["id"] not in current_passes:
+                    # Older packets can establish the owner version through the same registered receipt.
+                    continue
+                carried_context[cid] = set(entry["context_versions"])
+                if owner:
+                    carried_context[cid].add(owner["id"])
+            carried[cid] = {"manifest": str(manifest), "report_sha256": digest, "fingerprint": entry["fp"]}
+    for cid in tuple(carried):
+        if math_findings.intersection(carried_context.get(cid, ())):
+            del carried[cid]
+    return {"carry": carried, "recheck": [cid for cid in expected if cid not in carried]}
+
+
 def record_from_packet(root: Path, packet: Path) -> dict:
-    """Record the result a reviewer wrote beside a packet (`<case>/result/<packet>.md`, ending in a RESULT line)."""
-    packet = Path(packet)
+    """Record a structured report from its queue packet and write the dispatch receipt."""
     manifest = packet / "manifest.json"
-    case = packet.parent.parent
-    report = case / "result" / f"{packet.name}.md"
+    result_dir = packet.parent.parent / "result"
+    report = result_dir / f"{packet.name}.md"
     if not manifest.is_file() or not report.is_file():
         raise BookError(f"no packet at {packet} or no report at {report}")
-    parsed = parse_result(report.read_text(encoding="utf-8"))
-    if parsed is None:
-        raise BookError(f"{report} does not end with a line `RESULT: pass|findings [CHECKED: ids|all]`; "
-                        f"send it back to the reviewer instead of guessing")
-    out = rev.record_review(Path(root), manifest, report, parsed["result"], None, parsed["ids"], flagged=parsed["findings"])
-    out["result"] = parsed["result"]
-    (case / "result" / f"{packet.name}.recorded.json").write_text(json.dumps(out), encoding="utf-8")
+    out = record_from_report(root, manifest, report)
+    rev.atomic_text(result_dir / f"{packet.name}.recorded.json", json.dumps(out))
     return out
+
+
+def _triage_inputs(packet: dict, receipt: dict) -> list[str] | None:
+    report, manifest = packet["result"], packet["packet"] / "manifest.json"
+    inputs = [f"report: {report}", f"frozen manifest: {manifest}", f"review receipt: {packet['recorded']}"]
+    findings = receipt.get("finding_ids")
+    if receipt.get("report_sha256") and (not report.is_file() or receipt["report_sha256"] != rev._sha(report)):
+        return inputs + ["The report differs from its receipt. Reconcile them before editing any card."]
+    if "finding_ids" not in receipt and report.is_file():
+        parsed = parse_result(report.read_text(encoding="utf-8"))
+        if parsed is not None and parsed["result"] == "findings":
+            findings = parsed["findings"]
+    if findings is None:
+        return inputs + ["Identify the exact finding targets in the report and match them to the live "
+                         "fingerprints from the frozen manifest before editing."]
+    recorded_live = set(receipt.get("recorded", ())) & set(packet["live"])
+    affected = [cid for cid in findings if cid in recorded_live]
+    if not affected:
+        return None
+    return inputs + [f"current finding targets ({len(affected)}): {', '.join(affected)}"]
 
 
 # ---------------------------------------------------------------- deciding
@@ -271,12 +417,22 @@ def decide(book: Book, route: str, *, workspace: Path, root: Path, role: str = "
                     rec = json.loads(p["recorded"].read_text(encoding="utf-8"))
                     if rec.get("result") == "findings":
                         unit = "triage:" + p["unit"][len("review:"):]
+                        if unit in claims or unit in done:
+                            continue
+                        inputs = _triage_inputs(p, rec)
+                        if inputs is None:
+                            continue
                         out = dispatch("producer", unit, f"{p['unit']} returned findings",
-                                       [f"report: {p['result']}", f"packet cards: {', '.join(p['ids'][:40])}"],
+                                       inputs,
                                        "Triage the review report: for each finding that is real, create a finding card "
-                                       "(book new D1 ... --target <card> --severity ... --summary ...), repair the cards, "
-                                       "anchor the cards that depend on them, run check, and finish with "
-                                       "`book release <unit> --done`. A finding that is not a defect needs a recorded reason.",
+                                       "(book new D1 ... --target <card> --severity ... --summary ...), then repair the "
+                                       "current finding targets. If a target has changed since review, check the current "
+                                       "version before carrying the finding forward. Use book impact before and after the "
+                                       "repair and document which uses and sources need checking. For an independent math "
+                                       "recheck, save the exact scope one ID per line and check the packets with "
+                                       "book review-scope. Verify relevant anchors, "
+                                       "run book check, and finish triage with `book release <unit> --done`. "
+                                       "A finding that is not a defect needs a recorded reason.",
                                        ["intake-review.md", "reading-loop.md"],
                                        "DONE <unit> | findings: <n real, n declined> | repaired: <ids>")
                         if out:
@@ -346,7 +502,7 @@ def decide(book: Book, route: str, *, workspace: Path, root: Path, role: str = "
                 listing = Path(work_dir or review_dir) / f"cards-for-review-{fp}.txt"
                 listing.write_text("\n".join(fresh), encoding="utf-8")
                 case = _dt.datetime.now().strftime("r%Y%m%d-%H%M%S")
-                out = run(f"review-input --route {shlex.quote(route)} --cards-file {shell_path(listing)} --out {shell_path(Path(review_dir) / case / 'input')}",
+                out = run(f"review-input --route {shlex.quote(route)} --exact --cards-file {shell_path(listing)} --out {shell_path(Path(review_dir) / case / 'input')}",
                           f"{len(fresh)} ready fact cards have no current math review")
             if out is None:
                 for p in pks:
@@ -357,7 +513,10 @@ def decide(book: Book, route: str, *, workspace: Path, root: Path, role: str = "
                                        "only those cards. Write the report to the path given. End it with exactly one line "
                                        "`RESULT: pass CHECKED: <ids you checked completely>` if you found no defect in them, or "
                                        "`RESULT: findings CHECKED: <ids> FINDINGS: <the ids that have a finding>` otherwise "
-                                       "(checked cards not listed under FINDINGS count as passed). Do not edit cards.",
+                                       "(checked cards not listed under FINDINGS count as passed). Use the card IDs from "
+                                       "the manifest in these fields, and keep issue numbers and severity in the body. "
+                                       "Validate the saved report with `book record-review --check-only --manifest ... "
+                                       "--report ...` before returning. Do not edit cards.",
                                        ["intake-review.md", "templates.md"],
                                        "DONE <unit> | report: <path> | RESULT: <pass|findings>")
                         if out:

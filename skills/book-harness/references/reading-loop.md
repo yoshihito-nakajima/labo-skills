@@ -12,12 +12,21 @@ For Japanese text, apply the [writing rules](writing-rules.md) when drafting car
    the starting state.
 2. **Read the assigned material and check its mathematics.** Cover the relevant statements, proofs and adopted
    exercises. Note hypotheses, quantifier order, boundary cases, omissions and errors. If the unit uses existing
-   cards, read those cards and their direct prerequisites against the requested endpoint.
+   cards, read those cards and their direct prerequisites against the requested endpoint. Before drafting, put
+   the source edition and exact theorem, formula or exercise locator (print and PDF pages when applicable)
+   and the adopted statement or formula in the unit's existing scope record. For a corrected formula or an
+   adaptation, record the step or evidence that justifies the chosen reading. Record the direct prerequisite
+   card IDs and current evidence versions used at each borrowed step, using the existing borrow evidence
+   when available. Open deeper prerequisites where the application needs their argument.
+   For a mapped formula, record the source's exact formula, its hypotheses and the numbered result that proves it
+   alongside the textbook's formula and scope. If the textbook extends the source, identify the exact added step.
+   For example, record when a formula assumes an endomorphism and a pairing matrix equal to the identity, and
+   which argument in the textbook allows a rectangular matrix. Use the existing C2 map or unit scope record.
 3. **Decide the cards** ([granularity](#granularity)).
 4. **Search the pool before writing** (`book search`, then `book show`). Search across volumes by name, symbols and
    key words, including relevant alternative names or languages. For material being migrated, import the other
    volumes into the mirror before treating the search as exhaustive. Compare hypotheses, quantifiers, normalization
-   and the proof route, then choose:
+   and the proof route. Use the [checks below](#checks-before-freezing) to settle the exact scope, then choose:
    - **same** statement → reuse; when adding a source, add its locator and a C2 row with relation `same`;
    - differing hypotheses, domain or strength → a new card with a `variant`, `implies`, `special-case` or
      `equivalent` relation that says what differs;
@@ -38,6 +47,49 @@ For Japanese text, apply the [writing rules](writing-rules.md) when drafting car
    only for what was actually checked. Run `book anchor` on cards whose neighbours you read, `book check --route R`,
    and settle `book deps` candidates for imported cards.
 8. **End of a batch** (a related group of units): [review the new or changed cards](intake-review.md).
+
+## Checks before freezing
+
+- When checking an A3 proof, cite the previously established premise that justifies each step. A reference
+  to the claim being proved can state the goal or recall its hypotheses. Its conclusion cannot justify an
+  inference. `book check` reports `PROOF-SELF-PREMISE` for use in `requires` or a step's `[by: ...]`.
+  Resolve it in new or changed proofs before their blind math review.
+- In an example's verification, name the map's domain and codomain. For a bilinear or sesquilinear map,
+  state the rule in each variable and the calculation that establishes it, including conjugation where used.
+  Match each hard prerequisite to the step that uses it. Keep illustrative links among ordinary references.
+- Check that the title, the statement or exercise question, and its proof or solution describe the same
+  property. Try a boundary case or the exercise's own witness against the title. For example, a relation
+  can fail to be symmetric while still having reflexive pairs.
+- At the first use of a definition or result, compare the objects, value set, index set and hypotheses in the
+  formula or proof step with those in the cited card. State the relevant empty, zero or unit case where the
+  notation or result changes meaning. For example, a sum defined for natural-number values does not yet
+  define a sum of vectors. Supply a justified local definition if only this result needs it, or define the
+  reusable operation on its exact domain when several cards need it.
+- In a quantified claim, make the order of quantifiers and each variable's range explicit. In the proof, check
+  how each witness is obtained, which assumptions it depends on and which assumptions are discharged at the
+  end of a branch. Make the conditions the reader needs visible in the existing card sections.
+- At the point of use, state the hypotheses that make a local simplification valid. For example, an
+  order-preserving bijection between total orders also reflects the order. To test the scope, try a
+  bijection from an antichain of two elements to a chain of two elements before extending this shortcut
+  to partial orders. If several proofs use a fact currently supported by an exercise, spell out the fact
+  in its question or give the reusable claim its own card and point the uses to it.
+- When an exercise asks for another proof of an existing theorem, state the theorem's scope in the question
+  or reference its card. In the independent handoff, request a comparison of that statement and the exercise
+  using [the comparison option](intake-review.md#3-independent-review). List the facts used to justify the
+  exercise's proof in `requires`.
+- Before broadening or narrowing a shared card, run `book impact ID... --format json` and inspect the affected
+  claims and references. Compare the cost of the change with a clearly related variant. Check future uses
+  against the intended domain before committing the shared definition to a dependent section.
+- For source-backed cards, pin the edition and section or numbered item. In paginated PDFs, use the C1 page
+  map and confirm both the printed page and PDF page at the cited passage. Record any difference between
+  the exact source claim and the card in C2 as part of this first check. For a two-way statement or an
+  exercise expanded with extra tasks, say which implication, construction or subproblem each locator
+  supports and where the book supplies a step. A page range alone leaves that comparison open.
+  Before freezing a C2 mapping, check the statement, proof method and examples separately under their
+  actual hypotheses. For instance, the source can give the same theorem while the book supplies its
+  own proof or an extra example. Put the respective relationships and page roles in the mapping.
+  Before closing a C2 row, reconcile its remaining-items text with the placed card and solution IDs
+  and their current receipts. Update that text when adoption or review status changes.
 
 ## Granularity
 

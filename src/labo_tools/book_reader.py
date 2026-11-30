@@ -57,7 +57,7 @@ def _blocks(text: str, link, label_to_id: dict[str, str], math_nodes=()) -> str:
         return f"\x00{len(math) - 1}\x00"
 
     text = INDEX_MACROS.sub("", MATH.sub(hold_math, text))
-    out, lines, items, list_tag = [], [], [], ""
+    out, lines, items, list_tag, start = [], [], [], "", 1
 
     def inline(value):
         value = _plain(value, link, label_to_id)
@@ -71,7 +71,9 @@ def _blocks(text: str, link, label_to_id: dict[str, str], math_nodes=()) -> str:
 
     def flush_list():
         if items:
-            out.append(f"<{list_tag}>" + "".join(f"<li>{inline(item)}</li>" for item in items) + f"</{list_tag}>")
+            start_attr = f' start="{start}"' if list_tag == "ol" and start != 1 else ""
+            out.append(f"<{list_tag}{start_attr}>" + "".join(f"<li>{inline(item)}</li>" for item in items)
+                       + f"</{list_tag}>")
             items.clear()
 
     for line in text.splitlines():
@@ -82,6 +84,8 @@ def _blocks(text: str, link, label_to_id: dict[str, str], math_nodes=()) -> str:
             if tag != list_tag:
                 flush_list()
                 list_tag = tag
+            if not items:
+                start = int(match[1]) if tag == "ol" else 1
             items.append(match[2])
         elif items and line.strip() and line.startswith((" ", "\t")):
             items[-1] += " " + line.strip()

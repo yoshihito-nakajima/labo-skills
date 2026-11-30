@@ -37,8 +37,8 @@
 - [paper-structure](skills/paper-structure/SKILL.md) — 論文全体の構成を設計・見直す。
 - [paper-writing](skills/paper-writing/SKILL.md) — 計画・出典・証明の証拠から原稿を書く・直す。
 - [book-harness](skills/book-harness/SKILL.md) — 指定原著や数学の主題から、共有カードで本・講義ノートを組む。
-- [long-run-rounds](skills/long-run-rounds/SKILL.md) — 定期再開で制作・レビューを短い作業単位に分けて進める。
 - [writing-harness](skills/writing-harness/SKILL.md) — 著者が自分で書く論文のハーネス。事実カード、物語と文体の台帳、古くなった文章と読む順序の検査。
+- [literature-harness](skills/literature-harness/SKILL.md) — 一覧の項目（化合物、遺伝子、問題、手法など）について、論文と公開データベースが何を言っているかを出典つきの記録にまとめる。まとめの文・空白の文・研究どうしの関係・印・探し方の台帳・読む順を持ち、図のすべての部品を記録か未確認として描く。method-harness・writing-harness と指紋で相互参照する。ローカルの調べのページと図。
 - [method-harness](skills/method-harness/SKILL.md) — 方法論文を論文順に読む。本文に鍵となる主張、付録に証明と定理・コードの対応。段落ごとの網羅と、引用の原典との照合。
 - [paper-referee](skills/paper-referee/SKILL.md) — 番号つき基準で論文・決定的な証明・説明を監査する。
 - [proof-adversarial-review](skills/proof-adversarial-review/SKILL.md) — 固定した証明を、独立した複数の視点で敵対的に査読する。
@@ -58,6 +58,7 @@
 - [reading-book](skills/reading-book/SKILL.md) — 本から長いコースを、一つの正本で作る。
 - [reading-book-math-review](skills/reading-book-math-review/SKILL.md) — 固定した長いコースの数学的主張を査読する。
 - [reading-book-output-review](skills/reading-book-output-review/SKILL.md) — 固定したコース PDF の索引・描画・ナビゲーションを査読する。
+- [long-run-rounds](skills/long-run-rounds/SKILL.md) — 本文側とレビュー側のスレッドを定期再開で無人で回す：指示書、貼付文、状況表示の FINGERPRINT、容量の段階、訂正のしかた。
 - [reading-proof-review](skills/reading-proof-review/SKILL.md) — 論文や証明を読んで作る私的な解説ページ：証明レビュー、証明の読み物、手法とコードの companion、散文の解説。サイトの Reader か 1 枚の HTML。
 - [japanese-translation](skills/japanese-translation/SKILL.md) — 原稿を通して読める日本語訳にする。
 

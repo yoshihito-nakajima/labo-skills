@@ -24,6 +24,7 @@ def declarations(cards):
 class RouteEvidence:
     positions: dict
     proofs: dict
+    linked_proofs: dict
     borrows: dict
 
 
@@ -36,18 +37,22 @@ class BorrowSnapshots:
     def _evidence(self, owner):
         if owner not in self.routes:
             sequence = self.book.sequence(self.book.load_route(owner))
-            positions, proofs, borrows = {}, defaultdict(set), defaultdict(list)
+            positions, proofs = {}, defaultdict(set)
+            linked_proofs, borrows = defaultdict(set), defaultdict(list)
             for i, entry in enumerate(sequence):
                 card = self.book.cards.get(entry["id"])
                 if card is None:
                     continue
                 positions.setdefault(card.id, i)
                 if card.kind == "A3":
-                    proofs[card.meta.get("proves")].add(card.id)
+                    claim = card.meta.get("proves")
+                    proofs[claim].add(card.id)
+                    if entry["role"] == "proof":
+                        linked_proofs[claim].add(card.id)
             for _, entry in declarations(self.book.cards[cid] for cid in positions):
                 if isinstance(entry, dict) and isinstance(entry.get("card"), str):
                     borrows[entry["card"]].append(entry)
-            self.routes[owner] = RouteEvidence(positions, proofs, borrows)
+            self.routes[owner] = RouteEvidence(positions, proofs, linked_proofs, borrows)
         return self.routes[owner]
 
     def version(self, owner, cid):
@@ -68,7 +73,12 @@ class BorrowSnapshots:
         card = self.book.cards[cid]
         if not card.template or not card.template.dep:
             raise ValueError(f"{owner}/{cid} is not a mathematical prerequisite card")
-        proofs = route.proofs.get(cid, set())
+        linked = route.linked_proofs.get(cid)
+        proofs = linked or route.proofs.get(cid, set())
+        if not linked and len(proofs) > 1:
+            owning = {pid for pid in proofs if self.book.cards[pid].meta.get("owner")}
+            if len(owning) == 1:
+                proofs = owning
         if len(proofs) > 1 or (card.kind == "A2" and not proofs):
             raise ValueError(f"{owner}/{cid} needs one selected proof, found {len(proofs)}")
         parts = [card, *(self.book.cards[pid] for pid in proofs)]

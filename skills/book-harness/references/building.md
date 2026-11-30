@@ -51,6 +51,13 @@ output to readers.
 - **Building.** Compile with the project's build path ([course-authoring](../../course-authoring/SKILL.md) for
   courses, [labo-build](../../labo-build/SKILL.md) for papers); the tool does not compile. Structural and visual PDF
   checks, index coverage and the output review are separate evidence from `book check`.
+  For renderer or index changes, run the short route before the assembled build.
+
+  `python3 -m unittest discover -s .agents/tests -p test_book.py -k reader_output_preserves`
+
+  The route checks stage numbering around a multiline display and a Greek symbol in the formula index.
+  It checks TeX and HTML and compiles a PDF when XeLaTeX, makeindex and pdftotext are installed.
+  With a project-specific preamble or adapter, also check the rendered numbers and glyphs using those settings.
 - **Reading.** Give readers the [shared reading page](views.md#reader-facing-html) from `book read`.
   `book html` gives the card and dependency tools.
 - **Equations and indexes.** Set `typed_navigation: true` when creating a numbered card book. Use a display for each
@@ -68,7 +75,8 @@ output to readers.
 - **Cross-format check.** Run `book check --route ROUTE` before freezing. In the real build, verify `@cref` types and
   destinations in TeX's aux output and reuse its numbers in the HTML. Check both index files, catalog links and
   HTML fragments. Test at least one equation in a folded proof, a definition or theorem, and an exercise from the
-  printed and HTML navigation.
+  printed and HTML navigation. For the F01/F02 builder the output review script is
+  [check_reader_references.py](../../reading-book-output-review/scripts/check_reader_references.py).
 - **Reader-facing headings.** Use the mathematical subject as the route and section title. Keep production
   unit IDs and revision codes in the plan or route metadata. Check the generated cover, section headings,
   printed PDF contents, PDF bookmarks and HTML headings. Apply the

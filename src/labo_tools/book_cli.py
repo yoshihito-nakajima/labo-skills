@@ -10,6 +10,7 @@ import yaml
 from . import book as bk
 from . import book_ops as ops
 from . import book_review as rev
+from . import book_receipt as receipts
 from . import book_rounds as rounds
 from .book import Book, BookError
 from .book_borrows import BorrowSnapshots
@@ -18,7 +19,7 @@ DEFAULT_ROOT = "local/materials/book"
 LOCAL_MATHJAX = "local/cache/mathjax/3.2.2/tex-svg-full.js"
 ACTIONS = ("check", "status", "search", "new", "anchor", "borrow", "closure", "impact", "graph", "outline", "render", "read", "html",
            "show", "list", "merge", "rename", "retire", "restructure", "deps", "promote", "reject",
-           "review-input", "record-review", "leak-check", "next", "release", "place")
+           "review-input", "review-scope", "review-delta", "record-review", "review-receipt", "leak-check", "next", "release", "place")
 
 
 def register(areas, add_workspace) -> None:
@@ -103,12 +104,33 @@ def register(areas, add_workspace) -> None:
         if name == "review-input":
             sub.add_argument("--out", required=True, help="new folder for the frozen packets (workspace-relative)")
             sub.add_argument("--kind", default="math", choices=("math", "output"))
-            sub.add_argument("--max-chars", type=int, default=60000, help="split packets above this size")
+            sub.add_argument("--max-chars", type=int, default=60000,
+                             help="target characters per cards.md, including context")
             sub.add_argument("--cards", help="comma-separated card ids (their proofs follow)")
             sub.add_argument("--cards-file", help="file with one card id per line")
             sub.add_argument("--section", help="stable route section id or zero-based index")
             sub.add_argument("--closure", help="a card and everything it needs")
             sub.add_argument("--unreviewed", choices=("math", "output"), help="cards without a current review of this kind")
+            sub.add_argument("--exact", action="store_true", help="include only the IDs in the explicit card list")
+            sub.add_argument("--reuse", action="store_true", help="reuse the same verified exact input when it exists")
+            sub.add_argument("--compare", action="append", default=[], metavar="REVIEW_ID=STATEMENT_ID",
+                             help="include a statement for comparison with one REVIEW card, repeatable")
+        if name == "review-scope":
+            sub.add_argument("--route", required=True, help="expected route slug")
+            sub.add_argument("--cards-file", required=True, help="fixed scope, one complete REVIEW card id per line")
+            sub.add_argument("--input", required=True, action="append", help="a packet or an input folder, repeatable")
+            sub.add_argument("--blind", action="store_true", help="reject reviewer-facing cards with past review metadata")
+            sub.add_argument("--source-plan", help="JSON source registry with paths and SHA-256 values")
+            sub.add_argument("--source", action="append", default=[], metavar="C1_ID[=PDF]",
+                             help="resolve and verify this registered source, repeatable")
+        if name == "review-delta":
+            sub.add_argument("--route", required=True)
+            sub.add_argument("--kind", choices=("math", "output"), default="output",
+                             help="review kind (default: output)")
+            sub.add_argument("--cards-file", required=True, help="complete review scope, one card ID per line")
+            sub.add_argument("--prior", action="append", nargs=2, required=True, metavar=("MANIFEST", "REPORT"),
+                             help="a registered prior review, oldest first, repeatable")
+            sub.add_argument("--recheck-file", help="write just the IDs needing review, one per line")
         if name == "record-review":
             sub.add_argument("--packet", help="a packet folder whose reviewer wrote result/<packet>.md ending in a RESULT line "
                                               "(then no other option is needed)")
@@ -117,7 +139,17 @@ def register(areas, add_workspace) -> None:
             sub.add_argument("--result", choices=("pass", "findings"))
             sub.add_argument("--kind", choices=("math", "output"))
             sub.add_argument("--ids", help="comma-separated ids actually checked (default: the whole packet)")
+            sub.add_argument("--check-only", action="store_true", help="validate an explicit report against its manifest")
+        if name == "review-receipt":
+            sub.add_argument("mode", choices=("prepare", "check", "apply"))
+            sub.add_argument("--case", required=True, help="frozen review case directory")
+            sub.add_argument("--reviewer", required=True, help="reviewer run ID from host assignment or completion")
+            sub.add_argument("--producer", help="producer run ID from the host (prepare)")
+            sub.add_argument("--packet", default="packet-01", help="case packet name (prepare)")
+            sub.add_argument("--report", default="result/math-review.md", help="case-relative report path (prepare)")
+            sub.add_argument("--next-request", help="request file to hand off after a clean receipt (prepare)")
         if name == "next":
+            sub.add_argument("--compact", action="store_true", help="one action line for the coordinator (text output)")
             sub.add_argument("--role", default="all", choices=rounds.ROLES, help="the coordinator's role")
             sub.add_argument("--review-dir", help="folder for review packets and their results")
             sub.add_argument("--work-dir", help="folder where worker prompt files are written")
@@ -180,6 +212,21 @@ def run(args) -> int:
         lines = ops.merge(root, args.keep, args.drop, args.apply)
         _emit(args, lines, lines + ([] if args.apply else ["(dry run; pass --apply)"]))
         return 0
+    if act == "review-receipt":
+        case = _path(args, args.case)
+        if args.mode == "prepare":
+            out = receipts.prepare(case, args.packet, args.report, args.producer, args.reviewer,
+                                   _path(args, args.next_request) if args.next_request else None)
+            line = f"DISPATCH reviewer={out['reviewer']} assignment={out['assignment']}"
+        else:
+            if args.producer or args.next_request:
+                raise BookError("--producer and --next-request are prepare options")
+            out = receipts.receive(root, case, args.reviewer, apply=args.mode == "apply")
+            line = f"{out['action']} checked={out['checked']}"
+            if out["action"] == "NEXT":
+                line += f" request={out['next_request']}"
+        _emit(args, out, [line])
+        return 0
     book = Book(root)
     if act == "check":
         res = bk.check(book, args.route)
@@ -239,11 +286,14 @@ def run(args) -> int:
         if act == "closure":
             ids = book.closure(args.ids)
             lines = ["closure (selected cards and all hard prerequisites): " + ", ".join(ids)]
+            data = {"ids": ids}
         else:
             ids = book.impact(args.ids)
+            reread = book.stale_prose(ids)
             lines = ["impact (changed cards and everything depending on them): " + ", ".join(ids),
-                     "reread (anchored prose): " + (", ".join(book.stale_prose(ids)) or "none")]
-        _emit(args, {"ids": ids}, lines)
+                     "reread (anchored prose): " + (", ".join(reread) or "none")]
+            data = {"ids": ids, "reread": reread}
+        _emit(args, data, lines)
         return 0
     if act == "graph":
         book.use_candidates = args.candidates
@@ -345,13 +395,53 @@ def run(args) -> int:
               + ("" if moved else " (candidates exist only after `book deps --write`)"))
         return 0
     if act == "review-input":
+        if args.exact and args.cards and args.cards_file:
+            raise BookError("exact review input needs one card list")
+        if args.reuse and not args.exact:
+            raise BookError("--reuse requires --exact and an explicit card list")
         cards = _csv(args.cards)
         if args.cards_file:
             cards = [x.strip() for x in _path(args, args.cards_file).read_text(encoding="utf-8").splitlines() if x.strip()]
-        sel = {"cards": cards, "section": args.section, "closure": args.closure, "unreviewed": args.unreviewed}
-        dirs = rev.review_input(book, args.route, _path(args, args.out), args.kind, args.max_chars, **sel)
+        comparisons = {}
+        for spec in args.compare:
+            target, _, statement = spec.partition("=")
+            if not target or not statement:
+                raise BookError("--compare needs REVIEW_ID=STATEMENT_ID")
+            comparisons.setdefault(target, []).append(statement)
+        sel = {"cards": cards, "section": args.section, "closure": args.closure, "unreviewed": args.unreviewed,
+               "exact": args.exact, "comparisons": comparisons, "reuse": args.reuse}
+        out = _path(args, args.out)
+        reused = args.reuse and out.exists()
+        dirs = rev.review_input(book, args.route, out, args.kind, args.max_chars, **sel)
         for d in dirs:
-            print(f"wrote {_rel(args, d)}")
+            print(f"{'reused' if reused else 'wrote'} {_rel(args, d)}")
+        return 0
+    if act == "review-scope":
+        expected = _path(args, args.cards_file).read_text(encoding="utf-8").split()
+        out = rev.review_scope(book, args.route, [_path(args, p) for p in args.input], expected, blind=args.blind)
+        lines = [f"REVIEW_SCOPE_OK cards={len(out['ids'])}"]
+        if args.source or args.source_plan:
+            if not (args.source and args.source_plan):
+                raise BookError("source verification needs both --source-plan and --source")
+            attachments = {}
+            for spec in args.source:
+                cid, sep, path = spec.partition("=")
+                if not cid or (sep and not path) or cid in attachments:
+                    raise BookError("--source needs distinct C1_ID[=PDF] values")
+                attachments[cid] = _path(args, path) if sep else None
+            out["sources"] = rev.review_sources(book, args.workspace, _path(args, args.source_plan), attachments)
+            lines.extend(f"SOURCE_OK {cid} {source['path']} sha256={source['sha256']}"
+                         for cid, source in out["sources"].items())
+        _emit(args, out, lines)
+        return 0
+    if act == "review-delta":
+        expected = _path(args, args.cards_file).read_text(encoding="utf-8").split()
+        priors = [(_path(args, manifest), _path(args, report)) for manifest, report in args.prior]
+        out = rounds.review_delta(book, args.route, expected, priors, kind=args.kind)
+        if args.recheck_file:
+            rev.atomic_text(_path(args, args.recheck_file), "".join(f"{cid}\n" for cid in out["recheck"]))
+        _emit(args, out, [f"REVIEW_DELTA recheck={len(out['recheck'])} carry={len(out['carry'])}",
+                          "recheck: " + (", ".join(out["recheck"]) or "none")])
         return 0
     if act == "next":
         out = rounds.decide(book, args.route, workspace=args.workspace, root=root, role=args.role,
@@ -364,10 +454,17 @@ def run(args) -> int:
             print(json.dumps(out, ensure_ascii=False, indent=2))
         else:
             head = f"{out['action']} tier={out['tier']}"
+            if args.compact:
+                head += f" FINGERPRINT={out['fingerprint']}"
             if out["action"] == "DISPATCH":
                 head += f" worker_role={out['worker_role']} unit={out['unit']} prompt={out.get('prompt_file') or '(inline)'}"
             if out["action"] == "RUN":
                 head += f" command: {out['command']}"
+            if args.compact:
+                if out["action"] in ("WAIT", "BLOCKED"):
+                    head += f" {out['reason']}"
+                print(head)
+                return 0
             print(head)
             print(f"reason: {out['reason']}")
             print(f"FINGERPRINT={out['fingerprint']}")
@@ -385,15 +482,20 @@ def run(args) -> int:
         print(rounds.release(root, args.unit, args.done))
         return 0
     if act == "record-review":
+        if args.check_only and (args.packet or args.result or args.ids or args.kind):
+            raise BookError("--check-only uses --manifest and --report to validate the full report")
         if args.packet:
             res = rounds.record_from_packet(root, _path(args, args.packet))
             _emit(args, res, [f"recorded {len(res['recorded'])} cards as {res['result']}", "changed since the packet (not reviewed): "
                               + (", ".join(res["changed_since_packet"]) or "none")])
             return 0
-        if not (args.manifest and args.report and args.result):
-            raise BookError("record-review needs --packet, or all of --manifest, --report and --result")
-        res = rev.record_review(root, _path(args, args.manifest), _path(args, args.report), args.result, args.kind,
-                                _csv(args.ids))
+        if not (args.manifest and args.report):
+            raise BookError("record-review needs --packet, or both --manifest and --report")
+        res = rounds.record_from_report(root, _path(args, args.manifest), _path(args, args.report), args.result,
+                                        args.kind, _csv(args.ids), check_only=args.check_only)
+        if args.check_only:
+            _emit(args, res, [f"REVIEW_REPORT_OK checked={len(res['eligible'])} findings={len(res['finding_ids'] or [])}"])
+            return 0
         _emit(args, res, [f"recorded {len(res['recorded'])} cards", "changed since the packet (not reviewed): "
                           + (", ".join(res["changed_since_packet"]) or "none"),
                           "not in --ids: " + (", ".join(res["not_listed"]) or "none")])

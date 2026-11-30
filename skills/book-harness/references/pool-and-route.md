@@ -99,8 +99,10 @@ Generate the corresponding three identity fields with
 conventions and conclusion with the actual use, and record the owning review and its scope in the
 handoff before adopting that version. The command computes the version from the placed card,
 the proof selected in the owning route, and their transitive hard prerequisites and conventions.
-Each borrowed theorem needs one selected proof in its owning route. Chapter and section numbers
-do not enter the version. This command identifies input; review and acceptance still require
+Each borrowed theorem needs one selected proof in its owning route. The proof linked to the theorem
+in the route determines its version. When the route places proofs separately, the unique placed
+owning proof takes priority. Chapter and section numbers do not enter the version.
+Review and acceptance still require
 evidence for the stated scope. Keep the old pin until the changed target, proof, and affected uses
 have been reread. Use `book impact` alongside the route's precise proof and borrow records to find
 uses affected by a change.

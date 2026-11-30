@@ -48,8 +48,8 @@ Every skill in `skills/`, grouped by what it is for. Each entry links to its `SK
 - [paper-structure](skills/paper-structure/SKILL.md) — Design or reassess the whole-paper architecture.
 - [paper-writing](skills/paper-writing/SKILL.md) — Draft or revise research manuscripts from plans, sources and proof evidence.
 - [book-harness](skills/book-harness/SKILL.md) — Build a book or lecture route from an assigned source, a mathematical topic, or both, using shared cards.
-- [long-run-rounds](skills/long-run-rounds/SKILL.md) — Run scheduled production and review rounds with bounded assignments.
 - [writing-harness](skills/writing-harness/SKILL.md) — Support an author writing their own paper with fact cards, reference proofs, story and style ledgers, and reading-order checks.
+- [literature-harness](skills/literature-harness/SKILL.md) — Survey what papers and open databases say about the items of a list (compounds, genes, problems, methods) as sourced records; summaries, gap statements, relations between works, marks, a search ledger and a reading queue; diagrams whose every element cites records or is marked unverified; cross-cited with method-harness and writing-harness by fingerprints; local survey and diagram pages.
 - [method-harness](skills/method-harness/SKILL.md) — Read a method paper in paper order: key statements in the main text, proofs and theorem-to-code correspondence in appendices, paragraph coverage, and comparison with the original works.
 - [Reusing results across books and papers](skills/knowledge-dependencies/SKILL.md#reuse-a-result-across-artifacts) — Carry the exact result, source version and review scope into each use.
 - [paper-referee](skills/paper-referee/SKILL.md) — Audit papers, decisive proofs and exposition against numbered criteria.
@@ -70,6 +70,7 @@ Every skill in `skills/`, grouped by what it is for. Each entry links to its `SK
 - [reading-book](skills/reading-book/SKILL.md) — Build long courses from books with one canonical body; review depth scales with whether one context can read the whole, and a host-neutral driver runs long courses cycle by cycle.
 - [reading-book-math-review](skills/reading-book-math-review/SKILL.md) — Review mathematical claims in a frozen long-course version.
 - [reading-book-output-review](skills/reading-book-output-review/SKILL.md) — Review indexes, rendering and navigation in a frozen course PDF.
+- [long-run-rounds](skills/long-run-rounds/SKILL.md) — Run producer and reviewer threads unattended on a schedule: instruction documents, restart prompts, status fingerprints, capacity stages and corrections.
 - [reading-proof-review](skills/reading-proof-review/SKILL.md) — Read a paper or proof and make a private explanation page: proof review, proof book, method-and-code companion or prose page, on the site or as one HTML.
 - [japanese-translation](skills/japanese-translation/SKILL.md) — Continuous Japanese reading translation of a manuscript.
 
